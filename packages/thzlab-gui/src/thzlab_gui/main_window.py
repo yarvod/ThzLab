@@ -420,6 +420,8 @@ class MainWindow(QMainWindow):
         self.notebook_view.notebook_changed.connect(self._notebook_changed)
         self.search_bar.save_requested.connect(self.save_search)
         self.search.changed.connect(self._searched)
+        # The list chose its first entry as it was made, before anyone listened
+        self.entry_view.show_entry(self.entry_list.current)
         self.entry_list.current_changed.connect(self.entry_view.show_entry)
         self.entry_list.activated.connect(self._activated)
         self.entry_list.delete_requested.connect(self.delete_entry)

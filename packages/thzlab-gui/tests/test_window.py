@@ -28,8 +28,7 @@ class NoNetwork:
         raise AssertionError(f"the tests asked the network for {url}")
 
 
-@pytest.fixture
-def window(app, journal):
+def opened(journal) -> MainWindow:
     made = MainWindow(
         JournalModel(journal),
         ProvidersModel(open_providers()),
@@ -39,10 +38,31 @@ def window(app, journal):
     made.show()
     made.activateWindow()  # shortcuts of a view answer only in the active window
     assert QTest.qWaitForWindowActive(made)
+    return made
+
+
+def closed(window) -> None:
+    window.queue.wait()
+    window.thumbnails.wait()
+    window.close()
+
+
+@pytest.fixture
+def window(app, journal):
+    made = opened(journal)
     yield made
-    made.queue.wait()
-    made.thumbnails.wait()
-    made.close()
+    closed(made)
+
+
+def test_the_entry_chosen_in_the_list_is_shown_as_the_window_opens(app, journal):
+    entry = journal.new_entry("Первая", "## Первая\n\nтекст")
+    window = opened(journal)
+    try:
+        assert window.entry_list.current == entry.id
+        assert window.entry_view.entry is not None
+        assert window.entry_view.entry.id == entry.id
+    finally:
+        closed(window)
 
 
 def digitized(window, photo, count=2):
