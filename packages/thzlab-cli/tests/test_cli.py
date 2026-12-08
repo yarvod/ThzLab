@@ -40,7 +40,7 @@ def test_from_photos_to_found_tables(tmp_path, capsys, photos):
 
     _, out, _ = run(capsys, "--journal", journal, "--json", "search", "смесит")
     (hit,) = json.loads(out)
-    assert hit["entry"]["id"] == entry_id and hit["entry"]["pages"] == [41, 42]
+    assert hit["entry"]["id"] == entry_id and "pages" not in hit["entry"]
     assert hit["snippet"][slice(*hit["marks"][0])].lower().startswith("смесит")
 
     _, out, _ = run(capsys, "--journal", journal, "show", entry_id)

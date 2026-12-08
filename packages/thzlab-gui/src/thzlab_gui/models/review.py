@@ -114,7 +114,6 @@ class ReviewModel(QObject):
         self.edit(
             title=proposal.title,
             date=proposal.date,
-            pages=proposal.pages,
             tags=proposal.tags,
             summary=proposal.summary,
             body=proposal.body,

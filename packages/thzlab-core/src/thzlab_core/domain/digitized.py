@@ -46,10 +46,6 @@ class DigitizedEntry(msgspec.Struct):
             description="The date written for this entry as YYYY-MM-DD, or null if none"
         ),
     ]
-    notebook_pages: Annotated[
-        list[int],
-        msgspec.Meta(description="Page numbers printed or written on its pages"),
-    ]
     tags: Annotated[
         list[str],
         msgspec.Meta(
@@ -158,7 +154,6 @@ class DigitizeContext:
     instructions: str = ""  # the journal's: language, notation, abbreviations
     tags: tuple[str, ...] = ()  # the journal's tags
     new_tags: bool = False  # the model may make tags the journal has not
-    notebooks: tuple[str, ...] = ()
     hint: str = ""  # the person's, for this digitizing only
 
     def tags_rule(self) -> str:
@@ -235,7 +230,6 @@ def apply(
         entry,
         title=read.title.strip() or entry.title,
         date=page_date(read.date) or entry.date,
-        pages=tuple(read.notebook_pages) or entry.pages,
         tags=merge_labels(entry.tags, tags),
         summary=read.summary.strip(),
         body=read.markdown.strip() + "\n",

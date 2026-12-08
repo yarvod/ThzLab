@@ -95,8 +95,6 @@ def entry_text(
         ("id", entry.id),
         ("date", entry.date.isoformat() if entry.date else ""),
         ("status", entry.status.value),
-        ("notebook", entry.notebook),
-        ("pages", ", ".join(str(p) for p in entry.pages)),
         ("tags", " ".join(f"#{t}" for t in entry.tags)),
         ("photos", " ".join(str(photo) for photo in photos)),
         ("attached", "\n          ".join(attachment_line(a) for a in attachments)),

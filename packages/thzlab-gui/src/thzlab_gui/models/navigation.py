@@ -54,12 +54,6 @@ class NavigationModel(QObject):
         return self.facets.tags[:LABELS_SHOWN]
 
     @property
-    def notebooks(self) -> list[str]:
-        """The journal's notebooks, then others its entries name."""
-        names = [n.name for n in self._journal.info.notebooks]
-        return names + [f.value for f in self.labels.notebooks if f.value not in names]
-
-    @property
     def tags_of_journal(self) -> list[str]:
         """Every tag of the journal, those made by hand too: what tags complete to."""
         return [f.value for f in self._journal.journal.tags()]

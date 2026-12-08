@@ -17,8 +17,6 @@ ENTRY = Entry(
     created=NOW,
     updated=NOW,
     status=Status.REVIEWED,
-    notebook="Журнал 3",
-    pages=(41, 42),
     tags=("sis", "iv"),
     attachments=("~/data/2026-12-08", "reports/iv.pdf"),
     images=("pages/p1.jpg", "pages/p2.jpg"),
@@ -32,7 +30,6 @@ def test_front_matter_in_its_order_and_back():
     keys = [line.split(":")[0] for line in text.split("---")[1].strip().splitlines()]
     assert keys == list(FIELDS)
     assert "created: 2026-12-08T14:32:10+03:00" in text
-    assert "pages: [41, 42]" in text
     assert "tags: [sis, iv]" in text
     assert text.endswith("---\n\n" + ENTRY.body)
     assert parse_entry(ENTRY.id, text, NOW) == ENTRY

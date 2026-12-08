@@ -18,13 +18,12 @@ def journal_tags(info: JournalInfo, used: Facets) -> tuple[str, ...]:
 
 
 def context_for(info: JournalInfo, used: Facets, hint: str) -> DigitizeContext:
-    """The journal's instructions, notebooks and tags, and whether the model may make
-    tags of its own."""
+    """The journal's instructions and tags, and whether the model may make tags of its
+    own."""
     return DigitizeContext(
         instructions=info.instructions,
         tags=journal_tags(info, used),
         new_tags=info.model_tags,
-        notebooks=tuple(n.name for n in info.notebooks),
         hint=hint.strip(),
     )
 

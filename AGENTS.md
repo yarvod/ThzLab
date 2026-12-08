@@ -24,7 +24,7 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     `DigitizedEntry` per date written; its JSON schema generated from it; `Attempt` with what
     the model was told and its raw answer, `DigitizeContext` with the tags rule,
     `Digitization`), `grouping.py` (inbox photos taken close together → one entry),
-    `info.py` (the journal's `thzlab.toml`: name, notebooks, tags and `model_tags`,
+    `info.py` (the journal's `thzlab.toml`: name, tags and `model_tags`,
     instructions, saved searches).
   - `application/`: `ports.py` (`EntryStore`, `SearchIndex`, `Digitizer`, `Images`,
     `Attachments`, `Clock`),
@@ -92,7 +92,7 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     or a QTextBrowser where it cannot run, e.g. offscreen), `image_viewer.py` (zoom, pan,
     Fit, 1:1, rotation, page strip), `markdown_editor.py` (highlighting, doubts, F8 /
     Shift+F8, Ctrl+. unmarks one).
-  - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, completion after `#`, `notebook:`),
+  - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, tags completed after `#`),
     `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты;
     folders and files dropped on it are attached),
     `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF

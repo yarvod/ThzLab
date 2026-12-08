@@ -29,8 +29,6 @@ class Entry:
     created: dt.datetime
     updated: dt.datetime
     status: Status = Status.DRAFT
-    notebook: str = ""
-    pages: tuple[int, ...] = ()  # page numbers of the paper notebook
     tags: tuple[str, ...] = ()
     attachments: tuple[str, ...] = ()  # folders and files, as `Attachments` spells them
     images: tuple[str, ...] = ()  # the original pages, relative to the entry's folder
@@ -65,8 +63,6 @@ class EntrySummary:
     created: dt.datetime
     updated: dt.datetime
     status: Status
-    notebook: str
-    pages: tuple[int, ...]
     tags: tuple[str, ...]
     summary: str
     first_line: str
@@ -88,8 +84,6 @@ def summarize(entry: Entry) -> EntrySummary:
         created=entry.created,
         updated=entry.updated,
         status=entry.status,
-        notebook=entry.notebook,
-        pages=entry.pages,
         tags=entry.tags,
         summary=entry.summary,
         first_line=markdown.first_line(entry.body),

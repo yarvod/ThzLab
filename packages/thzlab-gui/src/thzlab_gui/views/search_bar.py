@@ -1,5 +1,5 @@
-"""The one search line: words and filters (`#sis from:2026-11 has:table`), completed
-after `#` and `notebook:` from the journal's own labels, ★ to keep it."""
+"""The one search line: words and filters (`#sis from:2026-11 has:table`), tags
+completed after `#` from the journal's own, ★ to keep it."""
 
 from __future__ import annotations
 
@@ -21,8 +21,8 @@ from thzlab_gui.models.search import SearchModel
 
 PLACEHOLDER = "Поиск: слова, #тег, from:2026-11, has:table   (Ctrl+K)"
 _LAST = re.compile(r'(\S*|\w+:"[^"]*)$')
-# What a token starting so completes to, and from which of the journal's labels
-_KINDS = {"#": "tag", "tag:": "tag"}
+# A token starting so completes to one of the journal's tags
+_TAG_STARTS = ("#", "tag:")
 
 
 class SearchBar(QWidget):
@@ -79,19 +79,17 @@ class SearchBar(QWidget):
         self._offer(text[: self.field.cursorPosition()])
 
     def _offer(self, before_cursor: str) -> None:
-        """Complete the token being typed when it names a kind of label."""
+        """Complete the token being typed when it is a tag."""
         last = _LAST.search(before_cursor).group(1)
-        for prefix, kind in _KINDS.items():
-            if last.startswith(prefix):
-                self._show_words(kind, last, last[len(prefix) :])
+        for start in _TAG_STARTS:
+            if last.startswith(start):
+                self._show_tags(last, last[len(start) :])
                 return
-        if last.startswith("notebook:"):
-            self._show_words("notebook", last, last[len("notebook:") :].strip('"'))
-            return
         self._completer.popup().hide()
 
-    def _show_words(self, kind: str, token: str, typed: str) -> None:
-        tokens = [token_for(kind, value) for value in self._values(kind)]
+    def _show_tags(self, token: str, typed: str) -> None:
+        tags = self._navigation.labels.tags
+        tokens = [token_for("tag", facet.value) for facet in tags]
         self._words.setStringList(tokens)
         self._completer.setCompletionPrefix(token)
         if self._completer.completionCount() and typed != tokens[0][len(token) :]:
@@ -100,14 +98,6 @@ class SearchBar(QWidget):
             self._completer.complete(rect)
         else:
             self._completer.popup().hide()
-
-    def _values(self, kind: str) -> list[str]:
-        facets = self._navigation.labels
-        chosen = {
-            "tag": facets.tags,
-            "notebook": facets.notebooks,
-        }[kind]
-        return [facet.value for facet in chosen]
 
     def _complete(self, token: str) -> None:
         text = self.field.text()

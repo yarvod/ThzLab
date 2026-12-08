@@ -11,7 +11,6 @@ from thzlab_core.application.errors import DigitizeError, JournalError, NotAJour
 from thzlab_core.compose import find_journal, init_journal, open_journal
 from thzlab_core.domain.attachment import Kind
 from thzlab_core.domain.entry import Status
-from thzlab_core.domain.info import Notebook
 
 TAKEN = datetime(2026, 12, 8, 14, 31).astimezone()
 
@@ -57,7 +56,6 @@ def test_photos_of_an_entry_are_not_imported_again(journal, photo):
 
 
 def test_from_photos_to_an_accepted_entry(journal, photo):
-    journal.update_info(replace(journal.info, notebooks=(Notebook("Журнал 3"),)))
     items = journal.add_to_inbox(
         [
             photo("a.jpg", TAKEN),
@@ -67,12 +65,10 @@ def test_from_photos_to_an_accepted_entry(journal, photo):
     (group,) = journal.suggest_groups()
     entry = journal.create_entry(group)
     assert entry.status is Status.DIGITIZING
-    assert entry.notebook == "Журнал 3"
     assert journal.inbox() == []
 
     (draft,) = journal.digitize(entry.id)
     assert draft.status is Status.DRAFT
-    assert draft.pages == (41, 42)
     assert draft.tags == ()  # the journal has no tags, and the model makes none
     assert (
         len(draft.tables) == 1 and len(draft.diagrams) == 1 and len(draft.doubts) == 1
@@ -86,7 +82,7 @@ def test_from_photos_to_an_accepted_entry(journal, photo):
     reviewed = journal.accept(entry.id)
     assert reviewed.status is Status.REVIEWED
     assert journal.count("status:draft") == 0
-    assert journal.count('page:42 notebook:"Журнал 3"') == 1
+    assert journal.count("status:reviewed") == 1
     assert len(items) == 2
 
 
@@ -104,7 +100,6 @@ def test_search_filters_facets_and_tables(journal, photo):
     assert journal.count("#sis has:table has:diagram has:doubt") == 1
     assert journal.count("date:2026-12-08") == 2
     assert journal.count("date:2025") == 0
-    assert journal.count("page:41") == 1
     facets = journal.facets()
     assert facets.total == 2
     assert {f.value: f.count for f in facets.tags} == {"cryo": 1, "iv": 1, "sis": 1}
@@ -294,16 +289,32 @@ def test_saved_searches(journal):
 
 
 def test_a_journal_of_an_older_version_opens(journal):
-    """`inbox_watch`, the phone's folder of earlier versions, is no longer read; a
-    `thzlab.toml` that still names it opens, and the next save drops it."""
+    """Fields of earlier versions are no longer read: `inbox_watch` (the phone's folder)
+    and `[[notebooks]]` of `thzlab.toml`, `notebook` and `pages` of an entry. Their files
+    open, and the next save drops them."""
     config = journal.root / "thzlab.toml"
     config.write_text(
-        config.read_text(encoding="utf-8") + 'inbox_watch = "~/Phone"\n',
+        config.read_text(encoding="utf-8")
+        + 'inbox_watch = "~/Phone"\n[[notebooks]]\nname = "Журнал 3"\n',
         encoding="utf-8",
     )
+    entry = journal.new_entry("Старая", "текст\n")
+    file = journal.entry_file(entry.id)
+    file.write_text(
+        file.read_text(encoding="utf-8").replace(
+            "\nstatus:", "\nnotebook: Журнал 3\npages: [41, 42]\nstatus:"
+        ),
+        encoding="utf-8",
+    )
+    assert "pages: [41, 42]" in file.read_text(encoding="utf-8")
     reopened = open_journal(journal.root, simulate=True)
     reopened.update_info(replace(reopened.info, instructions="Vb — смещение"))
     assert "inbox_watch" not in config.read_text(encoding="utf-8")
+    assert "notebooks" not in config.read_text(encoding="utf-8")
+    assert reopened.count("текст") == 1
+    reopened.save(replace(reopened.entry(entry.id), title="Старая запись"))
+    assert "notebook" not in file.read_text(encoding="utf-8")
+    assert "pages:" not in file.read_text(encoding="utf-8")
     reopened.close()
 
 

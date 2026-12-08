@@ -216,15 +216,14 @@ def test_settings_keep_servers_and_the_journal(window, journal, monkeypatch):
     assert provider.has_key and window.providers.default().name == "openai"
 
     tab = dialog.journal_tab
-    tab._add_row("Журнал 3")
+    tab.name.setText("Лаборатория SIS")
     tab.instructions.setPlainText("Vb — напряжение смещения")
     dialog.tags_tab.model_tags.setChecked(True)
     dialog.accept()
 
-    assert journal.info.notebooks[-1].name == "Журнал 3"
+    assert journal.info.name == "Лаборатория SIS"
     assert journal.info.instructions == "Vb — напряжение смещения"
     assert journal.info.model_tags
-    assert window.navigation.notebooks[-1] == "Журнал 3"
 
 
 def test_codex_set_up_in_settings_needs_no_key(window):
@@ -329,7 +328,7 @@ def test_the_models_answers_open_from_the_entry_and_the_review(window, photo):
     dialog = window.show_attempts(draft.id)
     assert dialog.list.count() == 1
     assert "IV-кривые смесителя №4" in dialog.raw.toPlainText()
-    assert '"notebook_pages"' in dialog.read.toPlainText()
+    assert '"summary"' in dialog.read.toPlainText()
     assert "[photo 1: JPEG" in dialog.prompt.toPlainText()
     assert (
         "Split them into entries: one per date written." in dialog.prompt.toPlainText()

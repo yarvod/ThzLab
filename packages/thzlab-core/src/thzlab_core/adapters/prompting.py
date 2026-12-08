@@ -37,8 +37,6 @@ def told(context: DigitizeContext, pages: int) -> str:
         "into entries: one per date written.",
         context.tags_rule(),
     ]
-    if context.notebooks:
-        lines.append("Notebooks of the journal: " + ", ".join(context.notebooks))
     if context.hint:
         lines.append("A hint from the person: " + context.hint)
     return "\n".join(lines)

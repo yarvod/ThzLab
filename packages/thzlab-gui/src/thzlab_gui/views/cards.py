@@ -28,17 +28,6 @@ STATUS_MARKS = {
 }
 
 
-def pages_text(entry: EntrySummary) -> str:
-    """`Журнал 3 · с. 41–42`."""
-    parts = []
-    if entry.notebook:
-        parts.append(entry.notebook)
-    if entry.pages:
-        first, last = min(entry.pages), max(entry.pages)
-        parts.append(f"с. {first}" if first == last else f"с. {first}–{last}")
-    return " · ".join(parts)
-
-
 class CardDelegate(QStyledItemDelegate):
     def __init__(self, picture: Callable[[EntrySummary], QImage | None], parent=None):
         super().__init__(parent)
@@ -97,19 +86,17 @@ class CardDelegate(QStyledItemDelegate):
         right = rect.right() - PAD
         width = right - left
         base = QFont(option.font)
-
-        # Line 1: title, notebook and pages on the right
-        meta = pages_text(entry)
         small = QFont(base)
         small.setPointSizeF(base.pointSizeF() * 0.88)
         small_metrics = QFontMetrics(small)
-        meta_width = small_metrics.horizontalAdvance(meta) if meta else 0
+
+        # Line 1: the title
         title_font = QFont(base)
         title_font.setBold(True)
         painter.setFont(title_font)
         painter.setPen(QColor(colors.TEXT))
         title = entry.title or "Без названия"
-        title_rect = QRect(left, rect.top() + 10, width - meta_width - 10, 20)
+        title_rect = QRect(left, rect.top() + 10, width, 20)
         painter.drawText(
             title_rect,
             Qt.AlignLeft | Qt.AlignVCenter,
@@ -117,14 +104,6 @@ class CardDelegate(QStyledItemDelegate):
                 title, Qt.ElideRight, title_rect.width()
             ),
         )
-        if meta:
-            painter.setFont(small)
-            painter.setPen(QColor(colors.MUTED))
-            painter.drawText(
-                QRect(right - meta_width, rect.top() + 10, meta_width, 20),
-                Qt.AlignRight | Qt.AlignVCenter,
-                meta,
-            )
 
         # Line 2: labels, then what the entry holds on the right
         badges_width = self._paint_badges(

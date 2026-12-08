@@ -23,7 +23,6 @@ ANSWER = Digitized(
         DigitizedEntry(
             title="IV",
             date="2026-12-08",
-            notebook_pages=[41],
             tags=["sis"],
             summary="s",
             markdown="| Vb, mV |\n|---|\n| ⟦?2,8⟧ |\n",

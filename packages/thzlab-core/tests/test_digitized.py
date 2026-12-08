@@ -25,7 +25,6 @@ def read(**changes) -> DigitizedEntry:
     fields = dict(
         title="IV",
         date="08.12.2026",
-        notebook_pages=[41],
         tags=["SIS", "iv"],
         summary="Сняли IV.",
         markdown="## IV\n",
@@ -96,7 +95,6 @@ def test_apply_makes_a_draft_and_keeps_a_persons_labels():
     draft = apply(entry, read(), NOW, ("sis", "iv"))
     assert draft.status is Status.DRAFT
     assert draft.date == date(2026, 12, 8)
-    assert draft.pages == (41,)
     assert draft.tags == ("cryo", "sis", "iv")
     assert draft.body == "## IV\n"
 

@@ -4,14 +4,12 @@ Accept (Ctrl+Enter) keeps the entry and opens the next draft."""
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from datetime import date
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QComboBox,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
@@ -42,24 +40,6 @@ from thzlab_gui.widgets.image_viewer import PageViewer
 from thzlab_gui.widgets.markdown_editor import MarkdownEditor
 
 SPLITTER = "review"
-_PAGE_SPAN = re.compile(r"^\s*(\d+)\s*[-–]\s*(\d+)\s*$")
-
-
-def parse_pages(text: str) -> tuple[int, ...] | None:
-    """`41, 42` or `41–43` → page numbers; None when it is neither."""
-    text = text.strip()
-    if not text:
-        return ()
-    span = _PAGE_SPAN.match(text)
-    if span:
-        first, last = int(span.group(1)), int(span.group(2))
-        return tuple(range(first, last + 1)) if first <= last else None
-    parts = [p.strip() for p in re.split(r"[,\s]+", text) if p.strip()]
-    return tuple(int(p) for p in parts) if all(p.isdigit() for p in parts) else None
-
-
-def pages_line(pages: tuple[int, ...]) -> str:
-    return ", ".join(str(p) for p in pages)
 
 
 def parse_date(text: str) -> date | None | bool:
@@ -85,14 +65,6 @@ class _Metadata(QWidget):
         self.date = QLineEdit()
         self.date.setPlaceholderText("ГГГГ-ММ-ДД")
         self.date.textEdited.connect(self._date_edited)
-        self.notebook = QComboBox()
-        self.notebook.setEditable(True)
-        self.notebook.currentTextChanged.connect(
-            lambda t: model.edit(notebook=t.strip())
-        )
-        self.pages = QLineEdit()
-        self.pages.setPlaceholderText("41, 42  или  41–43")
-        self.pages.textEdited.connect(self._pages_edited)
         self.tags = ChipInput(normalize_label, "true", "тег, Enter")
         self.tags.changed.connect(lambda v: model.edit(tags=v))
         self.summary = QPlainTextEdit()
@@ -105,25 +77,15 @@ class _Metadata(QWidget):
         form.setVerticalSpacing(10)
         form.addRow("Заголовок", self.title)
         form.addRow("Дата", self.date)
-        form.addRow("Тетрадь", self.notebook)
-        form.addRow("Страницы", self.pages)
         form.addRow("Теги", self.tags)
         form.addRow("Кратко", self.summary)
 
     def fill(self, entry: Entry) -> None:
         """Show an entry; what is set here is not an edit of a person."""
-        blockers = [QSignalBlocker(w) for w in (self.notebook, self.summary, self.tags)]
+        blockers = [QSignalBlocker(w) for w in (self.summary, self.tags)]
         self.title.setText(entry.title)
         self.date.setText(entry.date.isoformat() if entry.date else "")
         self._mark(self.date, False)
-        self.notebook.clear()
-        names = self._navigation.notebooks
-        self.notebook.addItems(
-            names if entry.notebook in names else [*names, entry.notebook]
-        )
-        self.notebook.setCurrentText(entry.notebook)
-        self.pages.setText(pages_line(entry.pages))
-        self._mark(self.pages, False)
         self.tags.set_words(self._navigation.tags_of_journal)
         self.tags.set_values(entry.tags)
         self.summary.setPlainText(entry.summary)
@@ -135,12 +97,6 @@ class _Metadata(QWidget):
         self._mark(self.date, value is False)
         if value is not False:
             self._model.edit(date=value)
-
-    def _pages_edited(self, text: str) -> None:
-        value = parse_pages(text)
-        self._mark(self.pages, value is None)
-        if value is not None:
-            self._model.edit(pages=value)
 
     @staticmethod
     def _mark(field: QLineEdit, invalid: bool) -> None:

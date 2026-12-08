@@ -6,17 +6,14 @@ from thzlab_core.domain.query import Has, parse, toggle, token_for, tokens
 
 def test_words_phrases_and_filters():
     query = parse(
-        'смеситель "щель 2.8" #SIS tag:iv '
-        'notebook:"Журнал 3" has:table has:doubt status:draft page:41 iv'
+        'смеситель "щель 2.8" #SIS tag:iv ' "has:table has:doubt status:draft iv"
     )
     assert query.words == ("смеситель", "iv")
     assert query.phrases == ("щель 2.8",)
     assert query.prefix
     assert query.tags == ("sis", "iv")
-    assert query.notebook == "Журнал 3"
     assert query.has == {Has.TABLE, Has.DOUBT}
     assert query.status is Status.DRAFT
-    assert query.page == 41
     assert query.problems == ()
 
 
@@ -36,25 +33,31 @@ def test_dates_cover_days_months_and_years():
 
 
 def test_unreadable_filters_are_problems_not_errors():
-    query = parse("date:soon has:photo status:lost page:x")
-    assert query.date_from is None and query.has == frozenset() and query.page is None
-    assert len(query.problems) == 4
+    query = parse("date:soon has:photo status:lost")
+    assert query.date_from is None and query.has == frozenset() and query.status is None
+    assert len(query.problems) == 3
 
 
 def test_unknown_keys_and_times_are_words():
-    assert parse("в 10:40 http://x").words == ("в", "10:40", "http://x")
+    assert parse("в 10:40 http://x page:41").words == (
+        "в",
+        "10:40",
+        "http://x",
+        "page:41",
+    )
 
 
 def test_toggle_and_tokens():
     assert token_for("tag", "sis") == "#sis"
-    assert token_for("notebook", "Журнал 3") == 'notebook:"Журнал 3"'
+    assert token_for("status", "draft") == "status:draft"
+    assert token_for("tag", "две метки") == 'tag:"две метки"'
     text = toggle("смеситель", "#sis")
     assert text == "смеситель #sis"
     assert toggle(text, "#sis") == "смеситель"
-    assert toggle('a notebook:"Журнал 3"', 'notebook:"Журнал 3"') == "a"
-    assert tokens('a #sis notebook:"Журнал 3" "фраза x"') == [
+    assert toggle('a tag:"две метки"', 'tag:"две метки"') == "a"
+    assert tokens('a #sis tag:"две метки" "фраза x"') == [
         "a",
         "#sis",
-        'notebook:"Журнал 3"',
+        'tag:"две метки"',
         '"фраза x"',
     ]

@@ -22,7 +22,6 @@ ANSWER = Digitized(
         DigitizedEntry(
             title="IV",
             date="2026-12-08",
-            notebook_pages=[41],
             tags=[],
             summary="s",
             markdown="## IV\n",

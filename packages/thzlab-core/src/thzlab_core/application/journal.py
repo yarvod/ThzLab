@@ -109,7 +109,7 @@ class Journal:
         return self._info.root
 
     def update_info(self, info: JournalInfo) -> JournalInfo:
-        """Name, notebooks, tags, instructions for the model, saved searches."""
+        """Name, tags, instructions for the model, saved searches."""
         with self._lock:
             self._config.save(info)
             self._info = self._config.load()
@@ -223,7 +223,6 @@ class Journal:
                 created=now,
                 updated=now,
                 status=Status.DIGITIZING,
-                notebook=self._info.current_notebook,
                 images=images,
             )
             return self._store(entry, keep_history=False)
@@ -238,7 +237,6 @@ class Journal:
                 created=now,
                 updated=now,
                 status=Status.REVIEWED,
-                notebook=self._info.current_notebook,
                 body=body,
             )
             return self._store(entry, keep_history=False)
@@ -477,7 +475,6 @@ class Journal:
             created=now,
             updated=now,
             status=Status.DIGITIZING,
-            notebook=source.notebook,
             images=self._entries.copy_pages(source.id, source.images, entry_id),
         )
         self._entries.add_attempt(entry_id, attempt)

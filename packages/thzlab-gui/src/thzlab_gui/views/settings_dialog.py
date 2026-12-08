@@ -1,6 +1,6 @@
 """Settings: the models that read pages (APIs with keys kept in the system's keyring,
-Codex through its ACP adapter), the journal (name, paper notebooks, instructions for the
-model), its tags and updates."""
+Codex through its ACP adapter), the journal (name, instructions for the model), its tags
+and updates."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
 from thzlab_core.application.errors import JournalError
 from thzlab_core.application.providers import CODEX_COMMAND, Kind, Provider
 from thzlab_core.domain.entry import normalize_label
-from thzlab_core.domain.info import JournalInfo, Notebook
+from thzlab_core.domain.info import JournalInfo
 
 from thzlab_gui import settings, theme
 from thzlab_gui.models.journal import JournalModel
@@ -245,59 +245,19 @@ class JournalTab(QWidget):
     def __init__(self, info: JournalInfo):
         super().__init__()
         self.name = QLineEdit(info.name)
-        self.notebooks = QListWidget()
-        for notebook in info.notebooks:
-            self._add_row(notebook.name)
-        add = QPushButton(theme.icon("plus"), "Тетрадь")
-        add.clicked.connect(self._add_new)
-        remove = QPushButton(theme.icon("minus"), "Убрать")
-        remove.clicked.connect(
-            lambda: self.notebooks.takeItem(self.notebooks.currentRow())
-        )
-        notebook_buttons = QHBoxLayout()
-        notebook_buttons.addWidget(add)
-        notebook_buttons.addWidget(remove)
-        notebook_buttons.addStretch(1)
-        new_entries = QLabel(
-            "Тетрадь — бумажный журнал, откуда страницы: запись помнит тетрадь и "
-            "номера страниц, чтобы найти оригинал. Новые записи попадают в последнюю "
-            "тетрадь списка."
-        )
-        new_entries.setWordWrap(True)
-        new_entries.setProperty("role", "muted")
         self.instructions = QPlainTextEdit(info.instructions)
         self.instructions.setPlaceholderText(INSTRUCTIONS_HINT)
         form = QFormLayout(self)
         form.addRow("Имя", self.name)
-        notebooks = QVBoxLayout()
-        notebooks.addWidget(self.notebooks)
-        notebooks.addLayout(notebook_buttons)
-        notebooks.addWidget(new_entries)
-        form.addRow("Тетради", notebooks)
         form.addRow("Для модели", self.instructions)
 
     def apply(self, info: JournalInfo) -> JournalInfo:
         """`info` with what this tab sets."""
-        names = [
-            self.notebooks.item(i).text().strip() for i in range(self.notebooks.count())
-        ]
         return replace(
             info,
             name=self.name.text().strip() or info.name,
-            notebooks=tuple(Notebook(n) for n in dict.fromkeys(names) if n),
             instructions=self.instructions.toPlainText().strip(),
         )
-
-    def _add_row(self, name: str) -> QListWidgetItem:
-        item = QListWidgetItem(name)
-        item.setFlags(item.flags() | Qt.ItemIsEditable)
-        self.notebooks.addItem(item)
-        return item
-
-    def _add_new(self) -> None:
-        item = self._add_row("")
-        self.notebooks.setCurrentItem(item)
-        self.notebooks.editItem(item)
 
 
 class TagsTab(QWidget):

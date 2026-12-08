@@ -15,7 +15,7 @@ import platformdirs
 from thzlab_core.adapters.atomic import write_atomic
 from thzlab_core.application.errors import JournalError, NotAJournal
 from thzlab_core.application.providers import Kind, Provider
-from thzlab_core.domain.info import JournalInfo, Notebook, SavedSearch
+from thzlab_core.domain.info import JournalInfo, SavedSearch
 
 JOURNAL_FILE = "thzlab.toml"
 PROVIDERS_FILE = "providers.toml"
@@ -44,10 +44,6 @@ def program_log_file() -> Path:
     return folder / LOG_FILE
 
 
-class _NotebookFile(msgspec.Struct):
-    name: str
-
-
 class _SearchFile(msgspec.Struct):
     name: str
     query: str
@@ -58,7 +54,6 @@ class _JournalFile(msgspec.Struct, omit_defaults=True):
     instructions: str = ""
     model_tags: bool = False
     tags: list[str] = msgspec.field(default_factory=list)
-    notebooks: list[_NotebookFile] = msgspec.field(default_factory=list)
     searches: list[_SearchFile] = msgspec.field(default_factory=list)
 
 
@@ -81,7 +76,6 @@ class TomlConfig:
         return JournalInfo(
             name=data.name or self._root.name,
             root=self._root,
-            notebooks=tuple(Notebook(n.name) for n in data.notebooks),
             instructions=data.instructions,
             tags=tuple(data.tags),
             model_tags=data.model_tags,
@@ -94,7 +88,6 @@ class TomlConfig:
             instructions=info.instructions,
             model_tags=info.model_tags,
             tags=list(info.tags),
-            notebooks=[_NotebookFile(n.name) for n in info.notebooks],
             searches=[_SearchFile(s.name, s.query) for s in info.searches],
         )
         write_atomic(self._file, msgspec.toml.encode(data))

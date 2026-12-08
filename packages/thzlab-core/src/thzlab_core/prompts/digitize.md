@@ -29,8 +29,7 @@ Rules:
    reason (in the `doubts` of the entry it is in). Better a doubt too many than a wrong
    number in a lab journal.
 7. For each entry: `title`, a short title in the page's language; `date`, its date as
-   YYYY-MM-DD, or null if none is written; `notebook_pages`, page numbers printed or
-   written on its pages; `summary`, one or two sentences of what was done and found;
-   `markdown`, its text alone (not the other entries').
+   YYYY-MM-DD, or null if none is written; `summary`, one or two sentences of what was
+   done and found; `markdown`, its text alone (not the other entries').
 8. `tags` (topics) are lowercase, words joined with `-`. Follow the rule for tags you are
    given with the photos.

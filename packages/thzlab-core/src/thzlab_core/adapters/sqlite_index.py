@@ -1,5 +1,5 @@
 """The search index in SQLite (`.thzlab/index.sqlite`): FTS5 over titles, summaries,
-bodies and tags; tags, pages and tables beside it for filters and facets.
+bodies and tags; tags and tables beside it for filters and facets.
 
 It is derived: a schema of another version is dropped and built again from the files.
 Every thread gets its own connection; WAL lets a window read while another process or a
@@ -18,7 +18,8 @@ from thzlab_core.domain.entry import Entry, EntrySummary, Status, summarize
 from thzlab_core.domain.markdown import Table, plain
 from thzlab_core.domain.query import Facet, Facets, Has, Hit, Query, TableRef
 
-SCHEMA_VERSION = 3  # 2: stamps are text (adapters/files.py); 3: no devices
+# 2: stamps are text (adapters/files.py); 3: no devices; 4: no notebooks, no page numbers
+SCHEMA_VERSION = 4
 _MARK_START = ""  # private-use characters around matched words of a snippet
 _MARK_END = ""
 _SNIPPET_TOKENS = 16
@@ -36,9 +37,6 @@ CREATE TABLE entries(
     created TEXT NOT NULL,
     updated TEXT NOT NULL,
     status TEXT NOT NULL,
-    notebook TEXT NOT NULL,
-    notebook_key TEXT NOT NULL,
-    pages TEXT NOT NULL,
     tags TEXT NOT NULL,
     summary TEXT NOT NULL,
     first_line TEXT NOT NULL,
@@ -51,15 +49,14 @@ CREATE INDEX entries_day ON entries(day, created);
 CREATE TABLE labels(n INTEGER NOT NULL, kind TEXT NOT NULL, value TEXT NOT NULL);
 CREATE INDEX labels_value ON labels(kind, value);
 CREATE INDEX labels_n ON labels(n);
-CREATE TABLE pages(n INTEGER NOT NULL, page INTEGER NOT NULL);
-CREATE INDEX pages_n ON pages(n);
 CREATE TABLE entry_tables(n INTEGER NOT NULL, i INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE INDEX entry_tables_n ON entry_tables(n);
 CREATE VIRTUAL TABLE search USING fts5(
     title, summary, body, labels, tokenize='unicode61 remove_diacritics 2'
 );
 """
-_TABLES = ("entries", "labels", "pages", "entry_tables", "search")
+_TABLES = ("entries", "labels", "entry_tables", "search")
+_OLD_TABLES = ("pages",)  # of older schemas, dropped with them
 _TAG = "tag"
 
 
@@ -81,8 +78,8 @@ class SqliteIndex:
             self._remove(db, entry.id)
             n = db.execute(
                 "INSERT INTO entries(id, stamp, title, date, day, created, updated, status,"
-                " notebook, notebook_key, pages, tags, summary, first_line, image,"
-                " tables, diagrams, doubts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " tags, summary, first_line, image, tables, diagrams, doubts)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry.id,
                     stamp,
@@ -92,9 +89,6 @@ class SqliteIndex:
                     entry.created.isoformat(),
                     entry.updated.isoformat(),
                     entry.status.value,
-                    entry.notebook,
-                    entry.notebook.casefold(),
-                    json.dumps(entry.pages),
                     json.dumps(entry.tags, ensure_ascii=False),
                     entry.summary,
                     summary.first_line,
@@ -107,10 +101,6 @@ class SqliteIndex:
             db.executemany(
                 "INSERT INTO labels(n, kind, value) VALUES (?, ?, ?)",
                 [(n, _TAG, t) for t in entry.tags],
-            )
-            db.executemany(
-                "INSERT INTO pages(n, page) VALUES (?, ?)",
-                [(n, p) for p in entry.pages],
             )
             db.executemany(
                 "INSERT INTO entry_tables(n, i, data) VALUES (?, ?, ?)",
@@ -196,7 +186,6 @@ class SqliteIndex:
         return Facets(
             total=db.execute(f"SELECT COUNT(*) FROM ({matched})", params).fetchone()[0],
             tags=labels(_TAG),
-            notebooks=grouped("notebook", "COUNT(*) DESC, v"),
             statuses=grouped("status", "COUNT(*) DESC, v"),
             months=grouped("substr(day, 1, 7)", "v DESC"),
             days=grouped("day", "v DESC"),
@@ -241,7 +230,7 @@ class SqliteIndex:
         if db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION:
             return
         with db:
-            for table in _TABLES:
+            for table in (*_TABLES, *_OLD_TABLES):
                 db.execute(f"DROP TABLE IF EXISTS {table}")
             db.executescript(_SCHEMA)
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
@@ -251,7 +240,7 @@ class SqliteIndex:
         row = db.execute("SELECT n FROM entries WHERE id = ?", (entry_id,)).fetchone()
         if row is None:
             return
-        for table in ("labels", "pages", "entry_tables"):
+        for table in ("labels", "entry_tables"):
             db.execute(f"DELETE FROM {table} WHERE n = ?", (row[0],))
         db.execute("DELETE FROM search WHERE rowid = ?", (row[0],))
         db.execute("DELETE FROM entries WHERE n = ?", (row[0],))
@@ -272,9 +261,6 @@ def _matching(query: Query) -> tuple[str, str, list]:
             f"e.n IN (SELECT n FROM labels WHERE kind = '{_TAG}' AND value = ?)"
         )
         params.append(value)
-    if query.notebook:
-        clauses.append("e.notebook_key = ?")
-        params.append(query.notebook.casefold())
     if query.date_from:
         clauses.append("e.day >= ?")
         params.append(query.date_from.isoformat())
@@ -292,9 +278,6 @@ def _matching(query: Query) -> tuple[str, str, list]:
     if query.status:
         clauses.append("e.status = ?")
         params.append(query.status.value)
-    if query.page is not None:
-        clauses.append("e.n IN (SELECT n FROM pages WHERE page = ?)")
-        params.append(query.page)
     return source, " AND ".join(clauses) or "1", params
 
 
@@ -337,8 +320,6 @@ def _summary(row: sqlite3.Row) -> EntrySummary:
         created=datetime.fromisoformat(row["created"]),
         updated=datetime.fromisoformat(row["updated"]),
         status=Status(row["status"]),
-        notebook=row["notebook"],
-        pages=tuple(json.loads(row["pages"])),
         tags=tuple(json.loads(row["tags"])),
         summary=row["summary"],
         first_line=row["first_line"],

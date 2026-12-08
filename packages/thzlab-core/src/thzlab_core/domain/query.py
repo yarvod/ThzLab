@@ -5,11 +5,9 @@
 | `смеситель iv`                            | words; the last one as a prefix        |
 | `"щель 2.8"`                              | a phrase                               |
 | `#sis`, `tag:sis`                         | a tag                                  |
-| `notebook:"Журнал 3"`                     | a notebook                             |
 | `date:2026-11`, `from:2026-11-01`, `to:…` | dates written on the page (day, month, year) |
 | `has:table`, `has:diagram`, `has:doubt`   | what the entry holds                   |
 | `status:draft`                            | its status                             |
-| `page:41`                                 | a page of the notebook                 |
 
 A filter that cannot be read (`date:soon`) is not an error while a person types: it is
 left out and named in `Query.problems`.
@@ -39,12 +37,10 @@ class Query:
     phrases: tuple[str, ...] = ()
     prefix: bool = False  # the last word is still being typed
     tags: tuple[str, ...] = ()
-    notebook: str | None = None
     date_from: date | None = None
     date_to: date | None = None
     has: frozenset[Has] = frozenset()
     status: Status | None = None
-    page: int | None = None
     problems: tuple[str, ...] = ()
 
     @property
@@ -69,11 +65,10 @@ class Facet:
 
 @dataclass(frozen=True)
 class Facets:
-    """How the entries a query finds spread over tags, notebooks and time."""
+    """How the entries a query finds spread over tags and time."""
 
     total: int
     tags: tuple[Facet, ...]
-    notebooks: tuple[Facet, ...]
     statuses: tuple[Facet, ...]
     months: tuple[Facet, ...]  # `2026-11`
     days: tuple[Facet, ...]  # `2026-11-05`
@@ -91,7 +86,7 @@ class TableRef:
 
 
 _TOKEN = re.compile(r'([\w#]+:"[^"]*"?|"[^"]*"?|\S+)')
-_KEYS = {"tag", "notebook", "date", "from", "to", "has", "status", "page"}
+_KEYS = {"tag", "date", "from", "to", "has", "status"}
 
 
 @dataclass
@@ -99,12 +94,10 @@ class _Found:
     """The filters of a query as they are read, token by token."""
 
     tags: list[str] = field(default_factory=list)
-    notebook: str | None = None
     date_from: date | None = None
     date_to: date | None = None
     has: set[Has] = field(default_factory=set)
     status: Status | None = None
-    page: int | None = None
 
 
 def parse(text: str) -> Query:
@@ -134,18 +127,16 @@ def parse(text: str) -> Query:
         phrases=tuple(phrases),
         prefix=bool(words) and words[-1] == _last_token(text),
         tags=tuple(dict.fromkeys(found.tags)),
-        notebook=found.notebook,
         date_from=found.date_from,
         date_to=found.date_to,
         has=frozenset(found.has),
         status=found.status,
-        page=found.page,
         problems=tuple(problems),
     )
 
 
 def token_for(kind: str, value: str) -> str:
-    """The token that filters by one value: `tag` → `#sis`, `notebook` → `notebook:"Журнал 3"`."""
+    """The token that filters by one value: `tag` → `#sis`, `status` → `status:draft`."""
     if kind == "tag" and " " not in value:
         return f"#{value}"
     return f'{kind}:"{value}"' if " " in value else f"{kind}:{value}"
@@ -172,8 +163,6 @@ def _filter(key: str, value: str, found: _Found) -> str | None:
         return f"{key}: has no value"
     if key == "tag":
         found.tags.append(normalize_label(value))
-    elif key == "notebook":
-        found.notebook = value
     elif key in ("date", "from", "to"):
         span = _span(value)
         if span is None:
@@ -192,10 +181,6 @@ def _filter(key: str, value: str, found: _Found) -> str | None:
             found.status = Status(value.lower())
         except ValueError:
             return f"status:{value} — one of {', '.join(s.value for s in Status)}"
-    elif key == "page":
-        if not value.isdigit():
-            return f"page:{value} is not a page number"
-        found.page = int(value)
     return None
 
 

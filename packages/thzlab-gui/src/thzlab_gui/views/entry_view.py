@@ -1,6 +1,6 @@
-"""One entry to read: its title, date, notebook pages and tags (a click searches by
-them), what is attached to it, then its text as a document, its original pages, both
-side by side, or its reports.
+"""One entry to read: its title, date and tags (a click searches by them), what is
+attached to it, then its text as a document, its original pages, both side by side, or
+its reports.
 
 Folders and files dropped on it are attached; photos among them go to the inbox, as
 photos dropped anywhere in the window (a drop of photos alone passes on to the window).
@@ -35,7 +35,6 @@ from thzlab_gui.models.search import SearchModel
 from thzlab_gui.models.thumbnails import PAGE_SIZE, Thumbnails
 from thzlab_gui.render import mermaid_script, render
 from thzlab_gui.views.attachments_view import AttachmentsBar
-from thzlab_gui.views.cards import pages_text
 from thzlab_gui.views.report_view import ReportView, reports_of
 from thzlab_gui.widgets.chips import ChipRow
 from thzlab_gui.widgets.drops import local_paths, pass_drops
@@ -224,8 +223,6 @@ class EntryView(QWidget):
         entry = self.entry
         self._title.setText(entry.title or "Без названия")
         parts = [short_date(entry.day)]
-        if pages_text(entry):
-            parts.append(pages_text(entry))
         if entry.doubts:
             parts.append(f"⚠ сомнений: {len(entry.doubts)}")
         self._meta.setText("  ·  ".join(parts))

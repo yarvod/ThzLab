@@ -16,7 +16,6 @@ from thzlab_core.domain.digitized import (
     DoubtNote,
 )
 
-FIRST_PAGE = 41
 log = logging.getLogger("thzlab_core.model")  # as the real model's adapter tells
 
 _BODY = """\
@@ -67,7 +66,6 @@ class SimulatedDigitizer:
         first = DigitizedEntry(
             title="IV-кривые смесителя №4",
             date="2026-12-08",
-            notebook_pages=list(range(FIRST_PAGE, FIRST_PAGE + len(pages))),
             tags=["sis", "iv"],
             summary="Сняли IV смесителя №4 при 4.2 K; щель около 2.8 мВ.",
             markdown=_BODY,
@@ -77,7 +75,6 @@ class SimulatedDigitizer:
             DigitizedEntry(
                 title="Охлаждение криостата",
                 date=f"2026-12-{8 + day:02d}",
-                notebook_pages=[FIRST_PAGE + len(pages) - 1],
                 tags=["cryo"],
                 summary="Залили гелий, криостат остыл до 4.2 K.",
                 markdown=_LATER,
