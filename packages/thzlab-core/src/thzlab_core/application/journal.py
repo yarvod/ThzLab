@@ -331,15 +331,16 @@ class Journal:
         self, entry_id: str, provider: str | None = None, hint: str = ""
     ) -> tuple[Entry, ...]:
         """Read the entry's pages with a model (the default server when none is named).
-        The pages may hold several entries, one per date written: the entry becomes a
-        draft of the first, and each other one a new draft with copies of the photos.
-        The drafts, the entry's first. If the model fails, an entry that had no text yet
-        becomes `failed`, and DigitizeError says why."""
+        The pages may hold several entries, one per date written. Read the first time,
+        the entry becomes a draft of the first, and each other one a new draft with
+        copies of the photos; read again, the entry becomes a draft of the one of its
+        date, and no entry is made. The drafts, the entry's first. If the model fails,
+        an entry that had no text yet becomes `failed`, and DigitizeError says why."""
         entry = self._entries.read(entry_id)
         try:
             result, context, attempt = self._read_pages(entry, provider, hint)
         except DigitizeError:
-            if entry.status in (Status.DIGITIZING, Status.FAILED):
+            if entry.status.unread:
                 with self._lock:
                     current = self._entries.read(entry_id)
                     self._store(
@@ -352,7 +353,10 @@ class Journal:
         with self._lock:
             now = self._clock.now()
             current = self._entries.read(entry_id)
-            first, *others = result.answer.entries
+            if current.status.unread:
+                first, *others = result.answer.entries
+            else:  # its photos' other entries are entries of their own already
+                first, others = pick(result.answer, current), []
             drafts = [
                 self._store(
                     apply(current, first, now, context.allowed_tags(first.tags)),

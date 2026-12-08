@@ -21,7 +21,7 @@ MAX_REPORTS = 50
 class FileAttachments:
     def __init__(self, root: Path):
         self._root = root
-        self._home = Path.home()
+        self._home = Path.home().resolve()  # as the paths it spells
 
     def spell(self, path: Path) -> str:
         path = Path(path).expanduser().resolve()

@@ -2,7 +2,6 @@ import os
 import threading
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -203,6 +202,25 @@ def test_one_photo_with_two_dates_makes_two_entries(journal, photo, monkeypatch)
     assert journal.propose(entry.id).title == first.title
 
 
+def test_reading_an_entry_again_makes_no_new_entries(journal, photo, monkeypatch):
+    """Only the first reading splits the photos into entries; read again, an entry gets
+    what the model read under its own date, and the photos' other entries, entries of
+    their own already, are not made again."""
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    entry = journal.create_entry(journal.add_to_inbox([photo("a.jpg", TAKEN)]))
+    first, later = journal.digitize(entry.id)
+    journal.accept(first.id)
+    journal.save(replace(journal.accept(later.id), body="правка\n"))
+
+    (again,) = journal.digitize(later.id)
+    assert again.id == later.id and again.title == "Охлаждение криостата"
+    assert again.status is Status.DRAFT and again.body != "правка\n"
+    assert journal.history(later.id)  # the reviewed text is kept
+    (again,) = journal.digitize(first.id)
+    assert again.id == first.id and again.date == date(2026, 12, 8)
+    assert journal.count() == 2
+
+
 def test_the_model_uses_only_the_journals_tags_unless_let(journal, photo):
     journal.add_tag("IV")
     (draft,) = journal.digitize(
@@ -232,8 +250,14 @@ def test_tags_made_renamed_and_deleted_by_hand(journal):
         journal.add_tag(" # ")
 
 
-def test_attachments_are_kept_as_written_and_told_as_they_are(journal, tmp_path):
-    measurement = Path.home() / ".thzlab-test-not-there"
+def test_attachments_are_kept_as_written_and_told_as_they_are(tmp_path, monkeypatch):
+    # A home of its own: Windows keeps the temporary folders in the person's home
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))  # Windows' home
+    journal = init_journal(tmp_path / "journal", "SIS lab", simulate=True)
+    measurement = home / "measurement-not-there"
     inside = journal.root / "data" / "2026-12-08"
     (inside / "plots").mkdir(parents=True)
     (inside / "report.pdf").write_bytes(b"%PDF")
@@ -247,7 +271,7 @@ def test_attachments_are_kept_as_written_and_told_as_they_are(journal, tmp_path)
     assert attached.attachments == (
         "data/2026-12-08",
         str(elsewhere.resolve()),
-        "~/.thzlab-test-not-there",
+        "~/measurement-not-there",
     )
     folder, report, missing = journal.attachments(attached)
     assert folder.kind is Kind.FOLDER and folder.path == inside
@@ -258,6 +282,7 @@ def test_attachments_are_kept_as_written_and_told_as_they_are(journal, tmp_path)
     detached = journal.detach(entry.id, "data/2026-12-08")
     assert detached.attachments == attached.attachments[1:]
     assert inside.is_dir()  # the folder itself stays
+    journal.close()
 
 
 def test_what_is_dropped_on_an_entry_is_sorted_out(journal, tmp_path, photo):

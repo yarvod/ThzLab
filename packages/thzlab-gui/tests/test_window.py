@@ -406,7 +406,9 @@ def test_a_measurement_folder_and_reports_attached_to_an_entry(
     assert [a.name for a in bar.attachments] == ["IV_4K"]
     assert summary.is_file()  # off the entry, not deleted
     assert view.tabs.tabText(REPORTS_TAB) == "Отчёты (2)"
-    shutil.rmtree(folder)  # moved away: the entry still tells where it was
+    # Moved away (the report shown is not held open, which Windows would not allow):
+    # the entry still tells where it was
+    shutil.rmtree(folder)
     view.refresh()
     assert [a.kind for a in bar.attachments] == [Kind.MISSING]
     assert not view.tabs.isTabVisible(REPORTS_TAB)

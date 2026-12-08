@@ -18,6 +18,11 @@ class Status(enum.StrEnum):
     REVIEWED = "reviewed"  # accepted by a person, or written by one
     FAILED = "failed"  # the model could not read the pages; digitized.json says why
 
+    @property
+    def unread(self) -> bool:
+        """The model has not read the entry's pages into text yet."""
+        return self in (Status.DIGITIZING, Status.FAILED)
+
 
 @dataclass(frozen=True, kw_only=True)
 class Entry:

@@ -165,9 +165,15 @@ def test_navigation_counts_by_the_search(app, journal):
 def test_tables_of_the_found_entries_merge_by_columns(app, journal):
     model, search, queue, inbox = models(journal)
     table = "IV\n| Vb, mV | I, uA |\n|---|---|\n| {v} | ⟦?{i}⟧ |\n"
-    journal.new_entry("один", table.format(v="0,5", i="1"))
-    journal.new_entry("два", table.format(v="2,8", i="41"))
-    journal.new_entry("три", "T\n| T, K |\n|---|\n| 4.2 |\n")
+    # Tables go the newest entry first; the dates written make the order, not the
+    # seconds the entries were made in
+    for day, title, body in (
+        (8, "один", table.format(v="0,5", i="1")),
+        (7, "два", table.format(v="2,8", i="41")),
+        (1, "три", "T\n| T, K |\n|---|\n| 4.2 |\n"),
+    ):
+        entry = journal.new_entry(title, body)
+        journal.save(replace(entry, date=date(2026, 12, day)))
     tables = TablesModel(model, search)
 
     assert len(tables.refs) == 3

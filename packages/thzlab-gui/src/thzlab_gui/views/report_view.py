@@ -6,7 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
@@ -47,6 +47,7 @@ class ReportView(QWidget):
         super().__init__(parent)
         self.reports: list[Report] = []
         self.document = QPdfDocument(self)
+        self._shown = QBuffer(self)  # the bytes of the report shown
         self.pdf = QPdfView()
         self.pdf.setDocument(self.document)
         self.pdf.setPageMode(QPdfView.PageMode.MultiPage)
@@ -115,12 +116,27 @@ class ReportView(QWidget):
 
     def _load(self, report: Report | None) -> None:
         self.document.close()
+        self._shown.close()
         if report is None:
             return
-        error = self.document.load(str(report.path))
-        failed = error is not QPdfDocument.Error.None_
-        self.problem.setText(f"Не открыть {report.path.name}: {error.name}")
-        self._stack.setCurrentWidget(self.problem if failed else self.pdf)
+        # QPdfDocument keeps a file it loads open, after close() too, and Windows lets
+        # nobody delete, move or write an open file (a script making the report again):
+        # the report is read whole and shown from memory.
+        try:
+            self._shown.setData(QByteArray(report.path.read_bytes()))
+        except OSError as error:
+            self._fail(report, error.strerror or str(error))
+            return
+        self._shown.open(QIODevice.OpenModeFlag.ReadOnly)
+        self.document.load(self._shown)  # at once: a buffer holds it all
+        if self.document.status() is QPdfDocument.Status.Error:
+            self._fail(report, self.document.error().name)
+        else:
+            self._stack.setCurrentWidget(self.pdf)
+
+    def _fail(self, report: Report, why: str) -> None:
+        self.problem.setText(f"Не открыть {report.path.name}: {why}")
+        self._stack.setCurrentWidget(self.problem)
 
     def _open(self, where) -> None:
         if self.current is not None:
