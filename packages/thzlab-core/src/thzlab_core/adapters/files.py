@@ -187,9 +187,12 @@ class InboxFolder:
                 found.extend(
                     sorted(p for p in path.iterdir() if p.is_file() and is_image(p))
                 )
-            elif path.is_file() and is_image(path):
+            elif self.is_photo(path):
                 found.append(path)
         return found
+
+    def is_photo(self, path: Path) -> bool:
+        return path.is_file() and is_image(path)
 
     def add(self, source: Path) -> Path:
         target = unique(self._folder / source.name)

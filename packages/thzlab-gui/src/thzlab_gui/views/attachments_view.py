@@ -127,20 +127,20 @@ class AttachmentsBar(QWidget):
     def attach_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Папка с данными измерения")
         if folder:
-            self._attach([Path(folder)])
+            self.attach([Path(folder)])
 
     def attach_files(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
             self, "Файлы к записи", "", "Отчёты (*.pdf);;Все файлы (*)"
         )
         if files:
-            self._attach([Path(f) for f in files])
+            self.attach([Path(f) for f in files])
 
-    # Inside
-
-    def _attach(self, paths: list[Path]) -> None:
+    def attach(self, paths: list[Path]) -> None:
         if self.entry_id is not None:
             self._journal.attach(self.entry_id, paths)
+
+    # Inside
 
     def _editor(self) -> str | None:
         """The program a person chose for want of VS Code (asked once)."""

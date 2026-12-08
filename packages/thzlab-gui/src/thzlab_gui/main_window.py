@@ -61,6 +61,7 @@ from thzlab_gui.views.settings_dialog import SettingsDialog
 from thzlab_gui.views.sidebar import Sidebar
 from thzlab_gui.views.tables_view import TablesView
 from thzlab_gui.views.update_dialog import UpdateDialog
+from thzlab_gui.widgets.drops import local_paths
 from thzlab_gui.widgets.html_view import default_factory
 
 PHOTOS = "Фото (*.jpg *.jpeg *.png *.heic *.heif *.webp *.tif *.tiff);;Все файлы (*)"
@@ -283,9 +284,7 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:
-        paths = [
-            Path(u.toLocalFile()) for u in event.mimeData().urls() if u.isLocalFile()
-        ]
+        paths = local_paths(event.mimeData())
         if paths:
             self.import_photos(paths)
             event.acceptProposedAction()
@@ -478,6 +477,7 @@ class MainWindow(QMainWindow):
         self.entry_view.redigitize_requested.connect(self._redigitize)
         self.entry_view.delete_requested.connect(self.delete_entry)
         self.entry_view.attempts_requested.connect(self.show_attempts)
+        self.entry_view.photos_dropped.connect(self.import_photos)
         self.review_view.attempts_requested.connect(self.show_attempts)
         self.inbox_view.import_requested.connect(self.choose_photos)
         self.inbox_view.entries_made.connect(self._sent_to_model)

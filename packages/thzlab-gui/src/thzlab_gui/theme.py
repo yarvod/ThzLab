@@ -188,6 +188,9 @@ QLabel[banner="digitizing"] {{
 QLabel[banner="draft"] {{
     background: {ACCENT_SOFT}; color: {TEXT}; border: 1px solid {ACCENT_DARK}; border-radius: 4px; padding: 6px 10px;
 }}
+QLabel[banner="drop"] {{
+    background: {ACCENT_SOFT}; color: {TEXT}; border: 2px dashed {ACCENT}; border-radius: 4px; padding: 10px;
+}}
 """
 
 

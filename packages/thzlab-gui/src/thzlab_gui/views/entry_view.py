@@ -1,6 +1,10 @@
 """One entry to read: its title, date, notebook pages and tags (a click searches by
 them), what is attached to it, then its text as a document, its original pages, both
-side by side, or its reports."""
+side by side, or its reports.
+
+Folders and files dropped on it are attached; photos among them go to the inbox, as
+photos dropped anywhere in the window (a drop of photos alone passes on to the window).
+"""
 
 from __future__ import annotations
 
@@ -34,9 +38,11 @@ from thzlab_gui.views.attachments_view import AttachmentsBar
 from thzlab_gui.views.cards import pages_text
 from thzlab_gui.views.report_view import ReportView, reports_of
 from thzlab_gui.widgets.chips import ChipRow
+from thzlab_gui.widgets.drops import local_paths, pass_drops
 from thzlab_gui.widgets.image_viewer import PageViewer
 
 TEXT_TAB, ORIGINAL_TAB, SIDE_TAB, REPORTS_TAB = 0, 1, 2, 3
+NAMES_SHOWN = 3  # of what is dragged over the entry
 
 
 @dataclass(frozen=True)
@@ -78,6 +84,7 @@ class EntryView(QWidget):
     redigitize_requested = Signal(str)
     delete_requested = Signal(str)
     attempts_requested = Signal(str)  # what the model was told and answered
+    photos_dropped = Signal(list)  # Paths of photos dropped with what was attached
 
     def __init__(
         self,
@@ -146,6 +153,11 @@ class EntryView(QWidget):
         header.addWidget(self._meta)
         header.addWidget(self._chips)
         header.addWidget(self.attachments)
+        self.drop_hint = QLabel()
+        self.drop_hint.setWordWrap(True)
+        self.drop_hint.setProperty("banner", "drop")
+        self.drop_hint.hide()
+        header.addWidget(self.drop_hint)
         header.addWidget(self._banner_box)
 
         self._text = html_view()
@@ -165,6 +177,15 @@ class EntryView(QWidget):
         self.tabs.addTab(side, "Рядом")
         self.reports = ReportView()
         self.tabs.addTab(self.reports, "Отчёты")
+        self.setAcceptDrops(True)
+        for view in (
+            self._text,
+            self._side_text,
+            self._original,
+            self._side_original,
+            self.reports,
+        ):
+            pass_drops(view)
 
         page = QWidget()
         page.setProperty("surface", "base")
@@ -223,6 +244,47 @@ class EntryView(QWidget):
 
     def refresh(self) -> None:
         self.show_entry(self.entry.id if self.entry else None)
+
+    # Dropped on the entry
+
+    def dragEnterEvent(self, event) -> None:
+        photos, others = self._sorted(event)
+        if not others:
+            event.ignore()  # photos alone, or nothing to attach to: the window's
+            return
+        event.acceptProposedAction()
+        names = [path.name for path in others]
+        shown = ", ".join(names[:NAMES_SHOWN])
+        more = len(names) - NAMES_SHOWN
+        self.drop_hint.setText(
+            f"Отпустите, чтобы прикрепить к записи: {shown}"
+            + (f" и ещё {more}" if more > 0 else "")
+            + (f"  ·  фото — в инбокс: {len(photos)}" if photos else "")
+        )
+        self.drop_hint.show()
+
+    def dragMoveEvent(self, event) -> None:
+        event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self.drop_hint.hide()
+
+    def dropEvent(self, event) -> None:
+        self.drop_hint.hide()
+        photos, others = self._sorted(event)
+        if not others:
+            event.ignore()
+            return
+        self.attachments.attach(others)
+        event.acceptProposedAction()
+        if photos:
+            self.photos_dropped.emit(photos)
+
+    def _sorted(self, event) -> tuple[list, list]:
+        """Photos and what to attach, when an entry is shown to attach it to."""
+        if self.entry is None:
+            return [], []
+        return self._journal.journal.sort_dropped(local_paths(event.mimeData()))
 
     def show_report(self, path) -> None:
         self.reports.show_report(path)

@@ -265,6 +265,22 @@ def test_attachments_are_kept_as_written_and_told_as_they_are(journal, tmp_path)
     assert inside.is_dir()  # the folder itself stays
 
 
+def test_what_is_dropped_on_an_entry_is_sorted_out(journal, tmp_path, photo):
+    page = photo("page.jpg", datetime(2026, 12, 8, 14, 30))
+    folder = tmp_path / "IV_4K"
+    folder.mkdir()
+    (folder / "plot.png").write_bytes(b"")  # a folder of pictures is still a folder
+    report = tmp_path / "report.pdf"
+    report.write_bytes(b"%PDF")
+    data = tmp_path / "1_iv.csv"
+    data.write_text("v,i\n", encoding="utf-8")
+
+    photos, others = journal.sort_dropped([folder, page, report, data])
+
+    assert photos == [page]
+    assert others == [folder, report, data]
+
+
 def test_saved_searches(journal):
     journal.save_search("IV ноябрь", "#iv date:2026-11")
     journal.save_search("IV ноябрь", "#iv from:2026-11")

@@ -9,11 +9,11 @@ from datetime import datetime
 import pytest
 from PIL import Image
 from conftest import wait_until
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QGuiApplication
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from thzlab_core.adapters.config import program_log_file
 from thzlab_core.application.providers import CODEX_COMMAND
 from thzlab_core.application.providers import Kind as ProviderKind
@@ -29,6 +29,7 @@ from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
 from thzlab_gui.screens import Screen
 from thzlab_gui.views.entry_view import REPORTS_TAB
+from thzlab_gui.widgets.image_viewer import ImageViewer
 from thzlab_gui.widgets.html_view import TextView
 
 
@@ -410,6 +411,82 @@ def test_a_measurement_folder_and_reports_attached_to_an_entry(
     view.refresh()
     assert [a.kind for a in bar.attachments] == [Kind.MISSING]
     assert not view.tabs.isTabVisible(REPORTS_TAB)
+
+
+def dragged(target, paths) -> QMimeData:
+    """Files dragged over a widget and dropped, as Qt hands them on: the deepest widget
+    under the cursor first, then those it is in, until one takes the drag; the drop goes
+    to the one that took it."""
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(p)) for p in paths])
+    centre = target.rect().center()
+    enter = QDragEnterEvent(centre, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(target, enter)
+    assert enter.isAccepted()  # by the entry or by the window
+    return mime
+
+
+def dropped(target, mime) -> None:
+    centre = QPointF(target.rect().center())
+    drop = QDropEvent(centre, Qt.CopyAction, mime, Qt.LeftButton, Qt.NoModifier)
+    QApplication.sendEvent(target, drop)
+
+
+def test_folders_and_files_dropped_on_an_entry_are_attached(window, tmp_path, photo):
+    folder = tmp_path / "IV_4K"
+    folder.mkdir()
+    (folder / "plot.png").write_bytes(b"")  # a folder of pictures is still a folder
+    report = pdf(tmp_path / "report.pdf")
+    data = tmp_path / "1_iv.csv"
+    data.write_text("v,i\n", encoding="utf-8")
+    page = photo("page.jpg", datetime(2026, 12, 8, 14, 30))
+    entry = window.journal.new_entry("IV", "## IV")
+    window.entry_list.select(entry.id)
+    view = window.entry_view
+    text = view._text.viewport()  # the entry's text, where it is dropped on
+
+    mime = dragged(text, [folder, report, data, page])
+    assert not view.drop_hint.isHidden()
+    assert view.drop_hint.text() == (
+        "Отпустите, чтобы прикрепить к записи: IV_4K, report.pdf, 1_iv.csv"
+        "  ·  фото — в инбокс: 1"
+    )
+    dropped(text, mime)
+
+    assert view.drop_hint.isHidden()
+    assert [a.name for a in view.attachments.attachments] == [
+        "IV_4K",
+        "report.pdf",
+        "1_iv.csv",
+    ]
+    assert window.inbox.count == 1  # the photo, as anywhere in the window
+    assert window.screen is Screen.INBOX
+
+    # The original pages and the reports pass drops on to the entry as well
+    window.entry_list.select(entry.id)
+    window.show_screen(Screen.ENTRIES)
+    for target in (
+        view._original.findChild(ImageViewer).viewport(),
+        view.reports.pdf.viewport(),
+    ):
+        dragged(target, [data])
+        assert not view.drop_hint.isHidden()
+        view.dragLeaveEvent(None)
+
+
+def test_photos_alone_dropped_on_an_entry_go_to_the_inbox(window, photo):
+    entry = window.journal.new_entry("IV", "## IV")
+    window.entry_list.select(entry.id)
+    view = window.entry_view
+    page = photo("page.jpg", datetime(2026, 12, 8, 14, 30))
+    text = view._text.viewport()
+
+    mime = dragged(text, [page])  # the window takes it, not the entry
+    assert view.drop_hint.isHidden()
+    dropped(text, mime)
+
+    assert window.inbox.count == 1
+    assert window.journal.journal.entry(entry.id).attachments == ()
 
 
 def test_deleting_an_entry_asks_and_moves_it_to_the_trash(window, journal, monkeypatch):

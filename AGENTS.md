@@ -87,12 +87,14 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     Resume, Stop, Retry; reading again for review apart), `review.py` (a draft being checked,
     Accept → the next; drafts join as they come), `tables.py`, `providers.py`,
     `update_check.py`, `log.py` (`LogBook`: the program's log to its file and to the window).
-  - `widgets/`: `flow.py`, `chips.py` (chips with completion), `html_view.py` (QtWebEngine,
+  - `widgets/`: `flow.py`, `chips.py` (chips with completion), `drops.py` (dropped paths;
+    views that pass drops on to the widget they are in), `html_view.py` (QtWebEngine,
     or a QTextBrowser where it cannot run, e.g. offscreen), `image_viewer.py` (zoom, pan,
     Fit, 1:1, rotation, page strip), `markdown_editor.py` (highlighting, doubts, F8 /
     Shift+F8, Ctrl+. unmarks one).
   - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, completion after `#`, `notebook:`),
-    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты),
+    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты;
+    folders and files dropped on it are attached),
     `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF
     reports in the window, QtPdf), `inbox_view.py` (suggested groups), `queue_view.py` (the
     model's queue above the review), `review_view.py` + `proposal.py` (Re-digitize shown

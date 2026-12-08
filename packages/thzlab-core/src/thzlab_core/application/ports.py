@@ -92,6 +92,9 @@ class InboxStore(Protocol):
         """The photos among `paths` and in the folders among them (a folder that is not
         there has none)."""
 
+    def is_photo(self, path: Path) -> bool:
+        """A file that is a photo of pages (a folder is not)."""
+
     def add(self, source: Path) -> Path:
         """Copy a photo in; where it is now."""
 

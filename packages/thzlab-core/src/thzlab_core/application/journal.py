@@ -294,6 +294,14 @@ class Journal:
         """The folders and files attached to an entry, as they are now."""
         return [self._attachments.describe(text) for text in entry.attachments]
 
+    def sort_dropped(self, paths: Iterable[Path]) -> tuple[list[Path], list[Path]]:
+        """What is given to an entry, sorted: photos of pages (for the inbox), then
+        folders and other files (to attach)."""
+        photos, others = [], []
+        for path in paths:
+            (photos if self._inbox.is_photo(path) else others).append(path)
+        return photos, others
+
     def attach(self, entry_id: str, paths: Iterable[Path]) -> Entry:
         """Attach folders or files (a measurement's data, its reports); one attached
         already is not attached again."""
