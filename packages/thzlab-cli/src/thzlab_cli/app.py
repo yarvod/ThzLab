@@ -4,6 +4,7 @@
     thzlab add IMG_0412.HEIC IMG_0413.HEIC --digitize --one-entry
     thzlab search "#iv from:2026-11 смеситель"
     thzlab tables "#iv" --csv > iv.csv
+    thzlab attach 2026-12-08-7f3a9c ~/ThzDAQ/data/2026-12-08
 
 The journal is the one `--journal` names, else `$THZLAB_JOURNAL`, else the one the
 current folder is in.
@@ -13,16 +14,20 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import logging
 import os
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from importlib.metadata import entry_points
 from pathlib import Path
 
 from thzlab_cli import output
-from thzlab_core.application.errors import DigitizeError, JournalError
+from thzlab_core.application.errors import DigitizeError, JournalError, ProviderError
 from thzlab_core.application.journal import Journal
+from thzlab_core.application.providers import Kind
 from thzlab_core.compose import find_journal, init_journal, open_journal, open_providers
+from thzlab_core.domain.entry import normalize_label
 
 JOURNAL_VARIABLE = "THZLAB_JOURNAL"
 GUI_ENTRY = "thzlab-gui"  # the window's console script, found by its entry point
@@ -34,6 +39,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
+    if args.verbose:
+        # What is sent to the model and what it answers (thzlab_core.model)
+        logging.basicConfig(
+            level=logging.INFO, format="%(levelname)s %(name)s: %(message)s"
+        )
     try:
         return args.run(args)
     except JournalError as error:
@@ -55,6 +65,12 @@ def _parser() -> argparse.ArgumentParser:
         help="read pages with a simulated model (no network)",
     )
     parser.add_argument("--json", action="store_true", help="JSON instead of lines")
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        help="tell what goes to the model and what it answers (stderr)",
+    )
     commands = parser.add_subparsers(dest="command", required=True, metavar="command")
 
     init = commands.add_parser("init", help="make a journal in a folder")
@@ -101,7 +117,7 @@ def _parser() -> argparse.ArgumentParser:
     ):
         command = commands.add_parser(name, help=text)
         command.add_argument(
-            "query", nargs="*", help='words and filters: #tag @device "phrase"…'
+            "query", nargs="*", help='words and filters: #tag date:2026-11 "phrase"…'
         )
         command.add_argument("--limit", type=int, default=50)
         command.set_defaults(run=_search, snippets=name == "search")
@@ -119,17 +135,62 @@ def _parser() -> argparse.ArgumentParser:
     reindex = commands.add_parser("reindex", help="build the search index again")
     reindex.set_defaults(run=_reindex)
 
+    tags = commands.add_parser("tags", help="the journal's tags")
+    tag_action = tags.add_subparsers(dest="action", required=True, metavar="action")
+    tag_action.add_parser("list", help="tags and their entries").set_defaults(
+        run=_tags_list
+    )
+    tag_add = tag_action.add_parser("add", help="a tag before any entry has it")
+    tag_add.add_argument("name")
+    tag_add.set_defaults(run=_tags_add)
+    tag_rename = tag_action.add_parser("rename", help="rename a tag in every entry")
+    tag_rename.add_argument("old")
+    tag_rename.add_argument("new")
+    tag_rename.set_defaults(run=_tags_rename)
+    tag_remove = tag_action.add_parser("remove", help="take a tag out of every entry")
+    tag_remove.add_argument("name")
+    tag_remove.set_defaults(run=_tags_remove)
+    tag_model = tag_action.add_parser(
+        "model", help="whether the model may make tags of its own"
+    )
+    tag_model.add_argument("allowed", choices=("on", "off"))
+    tag_model.set_defaults(run=_tags_model)
+
+    attach = commands.add_parser(
+        "attach", help="attach folders or files (measurement data, reports) to an entry"
+    )
+    attach.add_argument("id")
+    attach.add_argument("paths", nargs="+", type=Path)
+    attach.set_defaults(run=_attach)
+    detach = commands.add_parser("detach", help="take an attachment off an entry")
+    detach.add_argument("id")
+    detach.add_argument("attachment", help="as `thzlab show` lists it")
+    detach.set_defaults(run=_detach)
+
     providers = commands.add_parser(
-        "providers", help="model servers (OpenAI-compatible APIs)"
+        "providers", help="models that read pages (OpenAI-compatible APIs, Codex)"
     )
     which = providers.add_subparsers(dest="action", required=True, metavar="action")
     which.add_parser("list", help="the servers").set_defaults(run=_providers_list)
-    add_provider = which.add_parser("add", help="add a server or change one")
-    add_provider.add_argument("name")
-    add_provider.add_argument(
-        "--url", required=True, help="e.g. https://api.openai.com/v1"
+    add_provider = which.add_parser(
+        "add",
+        help="add a server or change one",
+        description="An OpenAI-compatible API (--url, --model, a key) or Codex "
+        "(--codex: its ACP adapter, signed in by `codex login`; no key).",
     )
-    add_provider.add_argument("--model", required=True)
+    add_provider.add_argument("name")
+    add_provider.add_argument("--url", help="e.g. https://api.openai.com/v1")
+    add_provider.add_argument(
+        "--model", default="", help="for Codex: one it offers (else its own)"
+    )
+    add_provider.add_argument(
+        "--codex", action="store_true", help="Codex through its ACP adapter"
+    )
+    add_provider.add_argument(
+        "--command",
+        default="",
+        help="how Codex's adapter starts (default: npx -y @agentclientprotocol/codex-acp)",
+    )
     keys = add_provider.add_mutually_exclusive_group()
     keys.add_argument(
         "--ask-key", action="store_true", help="type the API key (not echoed)"
@@ -184,12 +245,13 @@ def _add(args: argparse.Namespace) -> int:
     for group in groups:
         entry = journal.create_entry(group)
         try:
-            entry = journal.digitize(entry.id, args.provider, args.hint)
+            drafts = journal.digitize(entry.id, args.provider, args.hint)
         except DigitizeError as error:
             failures += 1
             print(f"{entry.id}  failed: {error}", file=sys.stderr)
             continue
-        print(output.entry_line(journal.summary(entry.id)))
+        for draft in drafts:
+            print(output.entry_line(journal.summary(draft.id)))
     return 1 if failures else 0
 
 
@@ -207,9 +269,10 @@ def _inbox(args: argparse.Namespace) -> int:
 
 def _digitize(args: argparse.Namespace) -> int:
     journal = _journal(args)
-    journal.digitize(args.id, args.provider, args.hint)
+    drafts = journal.digitize(args.id, args.provider, args.hint)
     attempt = journal.attempts(args.id)[-1]
-    print(output.entry_line(journal.summary(args.id)))
+    for draft in drafts:
+        print(output.entry_line(journal.summary(draft.id)))
     print(f"    {attempt.model} @ {attempt.server}, {attempt.seconds} s")
     return 0
 
@@ -243,7 +306,8 @@ def _show(args: argparse.Namespace) -> int:
         print(output.to_json(entry))
     else:
         photos = [journal.page_path(entry.id, image) for image in entry.images]
-        print(output.entry_text(entry, photos), end="")
+        attachments = journal.attachments(entry)
+        print(output.entry_text(entry, photos, attachments), end="")
     return 0
 
 
@@ -269,6 +333,57 @@ def _reindex(args: argparse.Namespace) -> int:
     return 1 if changes.broken else 0
 
 
+def _tags_list(args: argparse.Namespace) -> int:
+    journal = _journal(args)
+    tags = journal.tags()
+    if args.json:
+        print(output.to_json({"model_tags": journal.info.model_tags, "tags": tags}))
+        return 0
+    for tag in tags:
+        print(f"#{tag.value}  {tag.count}")
+    if not tags:
+        print("no tags")
+    allowed = "may" if journal.info.model_tags else "may not"
+    print(f"(the model {allowed} make tags of its own)")
+    return 0
+
+
+def _tags_add(args: argparse.Namespace) -> int:
+    print("#" + _journal(args).add_tag(args.name))
+    return 0
+
+
+def _tags_rename(args: argparse.Namespace) -> int:
+    changed = _journal(args).rename_tag(args.old, args.new)
+    print(f"#{normalize_label(args.new)}: {len(changed)} entries changed")
+    return 0
+
+
+def _tags_remove(args: argparse.Namespace) -> int:
+    changed = _journal(args).delete_tag(args.name)
+    print(f"#{args.name} taken out of {len(changed)} entries")
+    return 0
+
+
+def _tags_model(args: argparse.Namespace) -> int:
+    journal = _journal(args)
+    journal.update_info(replace(journal.info, model_tags=args.allowed == "on"))
+    return 0
+
+
+def _attach(args: argparse.Namespace) -> int:
+    journal = _journal(args)
+    entry = journal.attach(args.id, args.paths)
+    for attachment in journal.attachments(entry):
+        print(output.attachment_line(attachment))
+    return 0
+
+
+def _detach(args: argparse.Namespace) -> int:
+    _journal(args).detach(args.id, args.attachment)
+    return 0
+
+
 def _providers_list(args: argparse.Namespace) -> int:
     providers = open_providers()
     found = providers.all()
@@ -277,26 +392,36 @@ def _providers_list(args: argparse.Namespace) -> int:
         return 0
     default = providers.default()
     for provider in found:
-        mark = "*" if default and provider.name == default.name else " "
-        key = "key" if provider.has_key else "no key"
-        print(f"{mark} {provider.name}  {provider.model}  {provider.base_url}  ({key})")
+        print(output.provider_line(provider, default))
     if not found:
         print(
-            "no model servers: `thzlab providers add NAME --url URL --model MODEL --ask-key`"
+            "no model servers: `thzlab providers add NAME --url URL --model MODEL "
+            "--ask-key`, or `thzlab providers add codex --codex`"
         )
     return 0
 
 
 def _providers_add(args: argparse.Namespace) -> int:
+    kind = Kind.CODEX if args.codex else Kind.API
+    if kind is Kind.API and not (args.url and args.model):
+        raise ProviderError("an API needs --url and --model (or --codex for Codex)")
+    if kind is Kind.CODEX and (args.url or args.ask_key or args.key_stdin):
+        raise ProviderError("Codex takes no --url and no key: it signs in itself")
     key = None
     if args.ask_key:
         key = getpass.getpass(f"API key of {args.name}: ")
     elif args.key_stdin:
         key = sys.stdin.readline().strip()
     provider = open_providers().add(
-        args.name, args.url, args.model, key or None, args.default
+        args.name,
+        args.url or "",
+        args.model,
+        key or None,
+        args.default,
+        kind=kind,
+        command=args.command,
     )
-    print(f"{provider.name}: {provider.model} at {provider.base_url}")
+    print(output.provider_line(provider, None).strip())
     return 0
 
 

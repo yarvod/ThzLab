@@ -6,6 +6,7 @@ import sys
 
 from thzlab_cli import app
 from thzlab_cli.app import main
+from thzlab_core.compose import open_journal
 
 
 def run(capsys, *args) -> tuple[int, str, str]:
@@ -18,6 +19,7 @@ def test_from_photos_to_found_tables(tmp_path, capsys, photos):
     code, out, _ = run(capsys, "init", "journal", "--name", "SIS lab")
     assert code == 0 and "SIS lab" in out
     journal = str(tmp_path / "journal")
+    assert run(capsys, "--journal", journal, "tags", "model", "on")[0] == 0
 
     code, out, _ = run(
         capsys,
@@ -64,6 +66,36 @@ def test_from_photos_to_found_tables(tmp_path, capsys, photos):
     assert out == "the inbox is empty\n"
     code, out, _ = run(capsys, "--journal", journal, "reindex")
     assert (code, out) == (0, "1 entries indexed\n")
+
+
+def test_tags_by_hand_and_attachments(tmp_path, capsys):
+    run(capsys, "init", "journal")
+    journal = str(tmp_path / "journal")
+    run(capsys, "--journal", journal, "tags", "add", "Cryo")
+    _, out, _ = run(capsys, "--journal", journal, "tags", "list")
+    assert out.splitlines() == ["#cryo  0", "(the model may not make tags of its own)"]
+    run(capsys, "--journal", journal, "tags", "rename", "cryo", "helium")
+    _, out, _ = run(capsys, "--journal", journal, "--json", "tags", "list")
+    assert json.loads(out) == {
+        "model_tags": False,
+        "tags": [{"value": "helium", "count": 0}],
+    }
+    run(capsys, "--journal", journal, "tags", "remove", "helium")
+    _, out, _ = run(capsys, "--journal", journal, "tags", "list")
+    assert out.startswith("no tags")
+
+    data = tmp_path / "measurement"
+    data.mkdir()
+    (data / "report.pdf").write_bytes(b"%PDF")
+    entry = open_journal(journal, simulate=True).new_entry("IV")
+    code, out, _ = run(capsys, "--journal", journal, "attach", entry.id, str(data))
+    assert code == 0 and out.endswith("measurement  folder, 1 report(s)\n")
+    _, out, _ = run(capsys, "--journal", journal, "show", entry.id)
+    assert "attached" in out and "1 report(s)" in out
+    attached = out.split("attached")[1].split()[0]
+    run(capsys, "--journal", journal, "detach", entry.id, attached)
+    _, out, _ = run(capsys, "--journal", journal, "show", entry.id)
+    assert "attached" not in out
 
 
 def test_the_journal_is_found_from_the_folder(tmp_path, capsys, monkeypatch, photos):
@@ -126,6 +158,36 @@ def test_providers_keep_keys_in_the_keyring(tmp_path, capsys, monkeypatch, isola
     assert isolated.keys == {}
     code, _, err = run(capsys, "providers", "remove", "openai")
     assert code == 1 and "no model server" in err
+
+
+def test_codex_as_a_provider_signs_in_itself(capsys, isolated):
+    code, out, _ = run(capsys, "providers", "add", "codex", "--codex", "--default")
+    assert code == 0
+    assert (
+        out
+        == "codex  (its own model)  npx -y @agentclientprotocol/codex-acp  (codex login)\n"
+    )
+    run(
+        capsys,
+        "providers",
+        "add",
+        "mine",
+        "--codex",
+        "--model",
+        "gpt-b",
+        "--command",
+        "codex-acp",
+    )
+    _, out, _ = run(capsys, "--json", "providers", "list")
+    assert [(p["kind"], p["model"], p["command"]) for p in json.loads(out)] == [
+        ("codex", "", "npx -y @agentclientprotocol/codex-acp"),
+        ("codex", "gpt-b", "codex-acp"),
+    ]
+    code, _, err = run(capsys, "providers", "add", "x", "--codex", "--url", "http://h")
+    assert code == 1 and "Codex takes no --url" in err
+    code, _, err = run(capsys, "providers", "add", "y", "--model", "gpt-4.1")
+    assert code == 1 and "needs --url and --model" in err
+    assert isolated.keys == {}
 
 
 def test_gui_starts_the_window_by_its_entry_point(capsys, monkeypatch):

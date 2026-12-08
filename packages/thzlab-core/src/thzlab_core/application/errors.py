@@ -29,7 +29,13 @@ class ImageError(JournalError):
 
 
 class DigitizeError(JournalError):
-    """The model did not read the pages: the server, the key, the model or its answer."""
+    """The model did not read the pages: the server, the key, the model or its answer.
+    What it was told and what it answered, when it came that far, are kept with it."""
+
+    def __init__(self, message: str, *, prompt: str = "", raw: str = ""):
+        super().__init__(message)
+        self.prompt = prompt
+        self.raw = raw
 
 
 class ProviderError(JournalError):

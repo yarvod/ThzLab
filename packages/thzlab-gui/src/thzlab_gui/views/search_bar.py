@@ -1,5 +1,5 @@
-"""The one search line: words and filters (`#sis @sr830 from:2026-11 has:table`),
-completed after `#`, `@` and `notebook:` from the journal's own labels, ★ to keep it."""
+"""The one search line: words and filters (`#sis from:2026-11 has:table`), completed
+after `#` and `notebook:` from the journal's own labels, ★ to keep it."""
 
 from __future__ import annotations
 
@@ -19,10 +19,10 @@ from thzlab_gui import theme
 from thzlab_gui.models.navigation import NavigationModel
 from thzlab_gui.models.search import SearchModel
 
-PLACEHOLDER = "Поиск: слова, #тег, @прибор, from:2026-11, has:table   (Ctrl+K)"
+PLACEHOLDER = "Поиск: слова, #тег, from:2026-11, has:table   (Ctrl+K)"
 _LAST = re.compile(r'(\S*|\w+:"[^"]*)$')
 # What a token starting so completes to, and from which of the journal's labels
-_KINDS = {"#": "tag", "@": "device", "tag:": "tag", "device:": "device"}
+_KINDS = {"#": "tag", "tag:": "tag"}
 
 
 class SearchBar(QWidget):
@@ -105,7 +105,6 @@ class SearchBar(QWidget):
         facets = self._navigation.labels
         chosen = {
             "tag": facets.tags,
-            "device": facets.devices,
             "notebook": facets.notebooks,
         }[kind]
         return [facet.value for facet in chosen]

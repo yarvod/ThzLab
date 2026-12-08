@@ -14,37 +14,54 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
 
 - `packages/thzlab-core` (`thzlab_core`): the journal without a window. No Qt, no threads of
   its own. Layers `compose.py` → `adapters/` → `application/` → `domain/`:
-  - `domain/`: `entry.py` (`Entry`, `Status`, `EntrySummary`), `ids.py` (entry ids from a time
+  - `domain/`: `entry.py` (`Entry`, `Status`, `EntrySummary`), `attachment.py` (what is
+    attached to an entry and what is there now: folder, file, missing; its PDF reports),
+    `ids.py` (entry ids from a time
     and randomness given from outside), `markdown.py` (the body read: GFM tables as typed
     `Table` with units from the header, Mermaid blocks as `Diagram`, doubts `⟦?…⟧`, plain text,
     `unmark`), `query.py` (the search language → `Query`; `toggle`/`token_for` for the
-    sidebar's chips), `digitized.py` (the model's answer `Digitized` as a msgspec Struct, its
-    JSON schema generated from it; `Attempt`, `DigitizeContext`, `Digitization`),
-    `grouping.py` (inbox photos taken close together → one entry), `info.py` (the journal's
-    `thzlab.toml`: name, notebooks, instructions, inbox folder, saved searches).
-  - `application/`: `ports.py` (`EntryStore`, `SearchIndex`, `Digitizer`, `Images`, `Clock`),
+    sidebar's chips), `digitized.py` (the model's answer `Digitized` as a msgspec Struct: one
+    `DigitizedEntry` per date written; its JSON schema generated from it; `Attempt` with what
+    the model was told and its raw answer, `DigitizeContext` with the tags rule,
+    `Digitization`), `grouping.py` (inbox photos taken close together → one entry),
+    `info.py` (the journal's `thzlab.toml`: name, notebooks, tags and `model_tags`,
+    instructions, saved searches).
+  - `application/`: `ports.py` (`EntryStore`, `SearchIndex`, `Digitizer`, `Images`,
+    `Attachments`, `Clock`),
     `journal.py` (`Journal`: every use case, synchronous; writes under one lock, reads from
     any thread), `digitizing.py` (pages → images for the model → answer → draft),
-    `providers.py` (model servers and the chosen one; its own ports `ProviderStore`, `Keys`),
+    `providers.py` (models that read pages, `Kind` API or Codex, and the chosen one; its own
+    ports `ProviderStore`, `Keys`),
     `errors.py` (`JournalError`, `DigitizeError`, `ProviderError`).
   - `adapters/`: `files.py` (`entry.md` with YAML front matter in a fixed order, `data.json`
     derived on every save, `pages/`, `.history/`, `.trash/`, `inbox/`), `sqlite_index.py`
     (FTS5 `unicode61 remove_diacritics 2`, WAL, a connection per thread, facets, tables,
-    rebuilt by mtime), `openai_digitizer.py` (OpenAI-compatible `chat/completions` with base64
-    images and `response_format: json_schema`, falling back to `json_object`),
-    `simulated.py` (the model of `--simulate` and tests), `images.py` (Pillow + pillow-heif:
+    rebuilt by mtime), `prompting.py` (what the model is told, and the same for a person),
+    `openai_digitizer.py` (OpenAI-compatible `chat/completions` with base64 images and
+    `response_format: json_schema`, falling back to `json_object`), `codex_digitizer.py`
+    (Codex through its ACP adapter `npx -y @agentclientprotocol/codex-acp` and the SDK
+    `agent-client-protocol`: a process per reading, a read-only session in an empty folder,
+    the schema in the prompt, every permission refused; the only module importing the SDK,
+    loaded by `compose.py` only when Codex reads), the model adapters log what is sent and
+    the raw answer to `thzlab_core.model`, `simulated.py` (the model of `--simulate` and
+    tests; `dates` entries per reading), `attachments.py` (attachments as files: how an
+    entry spells a path, what is there, PDFs two levels down), `images.py` (Pillow + pillow-heif:
     EXIF orientation and time, thumbnails, JPEG for the model, sha256 against re-imports),
     `config.py` (`thzlab.toml`; the program's `providers.toml` in
-    `platformdirs.user_config_dir("ThzLab")`; keys in `keyring`, service `thzlab`),
+    `platformdirs.user_config_dir("ThzLab")`; keys in `keyring`, service `thzlab`; the
+    program's log file `program_log_file()`),
     `atomic.py` (files written whole, for watchers and other processes), `clock.py`.
   - `compose.py`: the one place adapters become a `Journal`: `open_journal`, `init_journal`,
-    `find_journal` (up from a folder), `open_providers`.
+    `find_journal` (up from a folder), `open_providers`, `digitizer_for` (a provider's model
+    by its kind).
   - `prompts/digitize.md`: the model's instructions (package data; the journal's own
     instructions are appended).
 - `packages/thzlab-cli` (`thzlab_cli`): the command `thzlab` (`app.py`, argparse; `output.py`
   its plain and `--json` output): `init`, `add [--digitize] [--one-entry]`, `inbox`,
   `digitize`, `list`, `search`, `show [--md]`, `tables [--csv]`, `reindex`,
-  `providers list|add|remove|default|test`, `gui`; global `--journal`, `--simulate`, `--json`;
+  `tags list|add|rename|remove|model on|off`, `attach`, `detach`,
+  `providers list|add [--codex]|remove|default|test`, `gui`; global `--journal`,
+  `--simulate`, `--json`, `-v` (the log to stderr: what the model was sent and answered);
   `$THZLAB_JOURNAL`, `$THZLAB_CONFIG_DIR`. It finds the window by its entry point, never by
   import.
 - `packages/thzlab-gui` (`thzlab_gui`): the window on PySide6 (+ QtWebEngine for the entry's
@@ -57,26 +74,31 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     screens (`screens.py`), menus, status bar, drag and drop of photos.
   - `colors.py`, `theme.py`: the palette (dark, orange accent; teal only for "digitized")
     and the style sheet driven by widget properties, qtawesome icons; `settings.py`: every
-    QSettings key (`QSettings.IniFormat`, user scope).
+    QSettings key (`QSettings.IniFormat`, user scope); `programs.py` (other programs: the
+    system's for a folder or a file, VS Code for a folder).
   - `render.py` (no Qt): Markdown → HTML with markdown-it-py: GFM tables, doubts and search
     words highlighted, Mermaid drawn only by the local `web/vendor/mermaid.min.js`, else
     shown as code; dark CSS.
   - `models/` (QtCore only): `workers.py` (the thread pool; a job reports through its
     owner's signal and holds no QObject), `journal.py` (the open journal, its watchers on
-    `entries/`, `inbox/` and the phone folder → `sync()`), `search.py` (the query line),
+    `entries/` and `inbox/` → `sync()`), `search.py` (the query line),
     `navigation.py` (a place = a screen + a query), `entries.py` (the list by day with
-    snippets), `inbox.py`, `thumbnails.py`, `digitizing.py` (the queue and its progress),
-    `review.py` (a draft being checked, Accept → the next), `tables.py`, `providers.py`,
-    `update_check.py`.
+    snippets), `inbox.py`, `thumbnails.py`, `digitizing.py` (the queue: progress, Pause,
+    Resume, Stop, Retry; reading again for review apart), `review.py` (a draft being checked,
+    Accept → the next; drafts join as they come), `tables.py`, `providers.py`,
+    `update_check.py`, `log.py` (`LogBook`: the program's log to its file and to the window).
   - `widgets/`: `flow.py`, `chips.py` (chips with completion), `html_view.py` (QtWebEngine,
     or a QTextBrowser where it cannot run, e.g. offscreen), `image_viewer.py` (zoom, pan,
     Fit, 1:1, rotation, page strip), `markdown_editor.py` (highlighting, doubts, F8 /
     Shift+F8, Ctrl+. unmarks one).
-  - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, completion after `#`, `@`,
-    `notebook:`), `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал /
-    Рядом), `inbox_view.py` (suggested groups), `review_view.py` + `proposal.py` (Re-digitize
-    shown against the current text), `tables_view.py`, `calendar_view.py`,
-    `notebook_view.py`, `settings_dialog.py`, `update_dialog.py`, `welcome.py`.
+  - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, completion after `#`, `notebook:`),
+    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты),
+    `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF
+    reports in the window, QtPdf), `inbox_view.py` (suggested groups), `queue_view.py` (the
+    model's queue above the review), `review_view.py` + `proposal.py` (Re-digitize shown
+    against the current text), `attempts_view.py` (what the model was told and answered),
+    `log_view.py` (Help → the program's log), `tables_view.py`, `calendar_view.py`,
+    `settings_dialog.py` (models, journal, tags, updates), `update_dialog.py`, `welcome.py`.
   - `updates.py` (the latest GitHub release: check, download, start the updater) and
     `updater.py` (standalone `updater.exe`: swaps the installed folder and restarts);
     `version.py` (the program's version as the tag spells it, `REPO_SLUG`).
@@ -139,7 +161,8 @@ restructure, or stop and ask.
   `search "<query>"`, `show <id> --md`, `tables "<query>" --csv`.
 - `uv run thzlab providers add <name> --url <url> --model <model> --ask-key [--default]`
   adds a model server (the key typed without echo, or `--key-stdin`, kept in the system
-  keyring); `providers test` checks it.
+  keyring); `providers add codex --codex [--model M] [--command C]` adds Codex (no key:
+  `codex login`); `providers test` checks it.
 - `uv run pytest` runs all tests (GUI tests offscreen); `uv run pytest packages/thzlab-core`
   for one package.
 - `uv run lint-imports` checks the boundaries; `uvx pre-commit run --all-files` runs Black,
@@ -193,7 +216,9 @@ short and for the non-obvious (a model's or a library's behaviour, a file-format
 
 Tests live next to each package (`packages/*/tests`, `test_*.py`, pytest); `tests/` at the
 root checks the whole repository. Tests never touch the network or the real keyring: the
-simulated model, a local fake API for `openai_digitizer`, `tmp_path` journals. GUI tests run
+simulated model, a local fake API for `openai_digitizer`, a fake ACP agent
+(`packages/thzlab-core/tests/fake_acp.py`) for `codex_digitizer`, `tmp_path` journals; other
+programs (`thzlab_gui.programs`) are never started. GUI tests run
 offscreen and keep QtWebEngine out (the HTML of `render.py` is tested instead). Waits are on
 a condition, never on a fixed time.
 

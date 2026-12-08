@@ -4,7 +4,7 @@ that a server answers (in the background)."""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal
-from thzlab_core.application.providers import Provider, Providers
+from thzlab_core.application.providers import Kind, Provider, Providers
 
 from thzlab_gui.models.workers import Outcome, Workers
 
@@ -26,10 +26,19 @@ class ProvidersModel(QObject):
         return self._providers.default()
 
     def add(
-        self, name: str, base_url: str, model: str, key: str, make_default: bool
+        self,
+        name: str,
+        base_url: str,
+        model: str,
+        key: str,
+        make_default: bool,
+        kind: Kind = Kind.API,
+        command: str = "",
     ) -> Provider:
         """Add or change a server; an empty key keeps the one it has."""
-        provider = self._providers.add(name, base_url, model, key or None, make_default)
+        provider = self._providers.add(
+            name, base_url, model, key or None, make_default, kind, command
+        )
         self.changed.emit()
         return provider
 

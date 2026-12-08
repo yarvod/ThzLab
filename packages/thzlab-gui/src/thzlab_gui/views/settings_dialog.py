@@ -1,34 +1,34 @@
-"""Settings: the person's model servers (keys kept in the system's keyring), the journal
-(name, paper notebooks, instructions for the model, the phone's folder) and updates."""
+"""Settings: the models that read pages (APIs with keys kept in the system's keyring,
+Codex through its ACP adapter), the journal (name, paper notebooks, instructions for the
+model), its tags and updates."""
 
 from __future__ import annotations
 
-from dataclasses import replace
-from pathlib import Path
+from dataclasses import dataclass, replace
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
     QFormLayout,
     QHBoxLayout,
-    QHeaderView,
+    QInputDialog,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 from thzlab_core.application.errors import JournalError
-from thzlab_core.application.providers import Provider
+from thzlab_core.application.providers import CODEX_COMMAND, Kind, Provider
+from thzlab_core.domain.entry import normalize_label
 from thzlab_core.domain.info import JournalInfo, Notebook
 
 from thzlab_gui import settings, theme
@@ -36,10 +36,43 @@ from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
 
 PROVIDER = Qt.UserRole + 1
+TAG = Qt.UserRole + 2
 INSTRUCTIONS_HINT = (
     "Язык записей, обозначения и сокращения: «Записи на русском. Vb — напряжение "
     "смещения, I — ток смесителя в мкА, LO — гетеродин»."
 )
+
+
+@dataclass(frozen=True)
+class KindLook:
+    """How a kind of model is set up in the tab."""
+
+    title: str
+    hint: str
+    model_hint: str
+    fields: tuple[str, ...]  # the tab's fields of this kind, by attribute
+    key_note: bool  # tell when it has no key
+
+
+KINDS = {
+    Kind.API: KindLook(
+        "API (OpenAI-совместимый)",
+        "Любой сервер с OpenAI-совместимым API и моделью, которая видит картинки: "
+        "OpenAI, Gemini, OpenRouter, vLLM, Ollama…",
+        "gpt-4.1, gemini-2.5-pro, …",
+        ("base_url", "key"),
+        True,
+    ),
+    Kind.CODEX: KindLook(
+        "Codex (через ACP)",
+        "Codex через его адаптер ACP (codex-acp): входит вашим аккаунтом "
+        "(в терминале один раз `codex login`), ключ не нужен. Адаптер ставит npx из "
+        "Node.js, или впишите свою команду. Codex читает страницы только для чтения.",
+        "пусто — модель Codex по умолчанию",
+        ("command",),
+        False,
+    ),
+}
 
 
 class ModelsTab(QWidget):
@@ -48,21 +81,28 @@ class ModelsTab(QWidget):
         self._providers = providers
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self._chosen)
+        self.kind = QComboBox()
+        for kind, look in KINDS.items():
+            self.kind.addItem(look.title, kind)
+        self.kind.currentIndexChanged.connect(self._show_kind)
         self.name = QLineEdit()
         self.base_url = QLineEdit()
         self.base_url.setPlaceholderText("https://api.openai.com/v1")
+        self.command = QLineEdit()
+        self.command.setPlaceholderText(CODEX_COMMAND)
         self.model = QLineEdit()
-        self.model.setPlaceholderText("gpt-4.1, gemini-2.5-pro, …")
         self.key = QLineEdit()
         self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("ключ API (хранится в связке ключей системы)")
         self.default = QCheckBox("Основной: им распознаются страницы")
-        form = QFormLayout()
-        form.addRow("Имя", self.name)
-        form.addRow("Адрес API", self.base_url)
-        form.addRow("Модель", self.model)
-        form.addRow("Ключ", self.key)
-        form.addRow("", self.default)
+        self.form = QFormLayout()
+        self.form.addRow("Тип", self.kind)
+        self.form.addRow("Имя", self.name)
+        self.form.addRow("Адрес API", self.base_url)
+        self.form.addRow("Команда адаптера", self.command)
+        self.form.addRow("Модель", self.model)
+        self.form.addRow("Ключ", self.key)
+        self.form.addRow("", self.default)
         save = QPushButton("Сохранить сервер")
         save.setProperty("accent", "true")
         save.clicked.connect(self._save)
@@ -84,21 +124,23 @@ class ModelsTab(QWidget):
         buttons.addWidget(self.check)
         buttons.addStretch(1)
         buttons.addWidget(save)
-        hint = QLabel(
-            "Любой сервер с OpenAI-совместимым API и моделью, которая видит картинки: "
-            "OpenAI, Gemini, OpenRouter, vLLM, Ollama…"
-        )
-        hint.setWordWrap(True)
-        hint.setProperty("role", "muted")
+        self.hint = QLabel()
+        self.hint.setWordWrap(True)
+        self.hint.setProperty("role", "muted")
         layout = QVBoxLayout(self)
-        layout.addWidget(hint)
         layout.addWidget(self.list, 1)
-        layout.addLayout(form)
+        layout.addLayout(self.form)
+        layout.addWidget(self.hint)
         layout.addLayout(buttons)
         layout.addWidget(self.result)
         providers.changed.connect(self.refresh)
         providers.checked.connect(self._checked)
+        self._show_kind()
         self.refresh()
+
+    @property
+    def chosen_kind(self) -> Kind:
+        return Kind(self.kind.currentData())  # Qt gives a StrEnum back as a str
 
     def refresh(self) -> None:
         chosen = self._current_name()
@@ -106,9 +148,11 @@ class ModelsTab(QWidget):
         self.list.clear()
         for provider in self._providers.all():
             mark = "★ " if default and provider.name == default.name else ""
-            key = "" if provider.has_key else "  · без ключа"
+            no_key = KINDS[provider.kind].key_note and not provider.has_key
+            model = provider.model or "своя модель"
             item = QListWidgetItem(
-                f"{mark}{provider.name} — {provider.model} @ {provider.base_url}{key}"
+                f"{mark}{provider.name} — {model} @ {provider.where}"
+                + ("  · без ключа" if no_key else "")
             )
             item.setData(PROVIDER, provider)
             self.list.addItem(item)
@@ -128,8 +172,10 @@ class ModelsTab(QWidget):
         if provider is None:
             return
         default = self._providers.default()
+        self.kind.setCurrentIndex(self.kind.findData(provider.kind))
         self.name.setText(provider.name)
         self.base_url.setText(provider.base_url)
+        self.command.setText(provider.command)
         self.model.setText(provider.model)
         self.key.clear()
         self.key.setPlaceholderText(
@@ -141,26 +187,38 @@ class ModelsTab(QWidget):
 
     def _new(self) -> None:
         self.list.setCurrentItem(None)
-        for field in (self.name, self.base_url, self.model, self.key):
+        for field in (self.name, self.base_url, self.command, self.model, self.key):
             field.clear()
         self.default.setChecked(not self._providers.all())
         self.remove.setEnabled(False)
         self.check.setEnabled(False)
 
     def _save(self) -> None:
+        kind = self.chosen_kind
+        given = {field: getattr(self, field).text() for field in KINDS[kind].fields}
         try:
             provider = self._providers.add(
                 self.name.text(),
-                self.base_url.text(),
+                given.get("base_url", ""),
                 self.model.text(),
-                self.key.text(),
+                given.get("key", ""),
                 self.default.isChecked(),
+                kind=kind,
+                command=given.get("command", ""),
             )
         except JournalError as error:
             self.result.setText(str(error))
             return
         self.result.setText(f"Сервер {provider.name} сохранён")
         self._select(provider.name)
+
+    def _show_kind(self) -> None:
+        """The fields of the kind chosen, its hint."""
+        look = KINDS[self.chosen_kind]
+        for field in {f for each in KINDS.values() for f in each.fields}:
+            self.form.setRowVisible(getattr(self, field), field in look.fields)
+        self.model.setPlaceholderText(look.model_hint)
+        self.hint.setText(look.hint)
 
     def _select(self, name: str) -> None:
         for i in range(self.list.count()):
@@ -186,37 +244,29 @@ class ModelsTab(QWidget):
 class JournalTab(QWidget):
     def __init__(self, info: JournalInfo):
         super().__init__()
-        self._info = info
         self.name = QLineEdit(info.name)
-        self.notebooks = QTableWidget(0, 2)
-        self.notebooks.setHorizontalHeaderLabels(["Тетрадь", "Страниц"])
-        self.notebooks.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.notebooks.verticalHeader().setVisible(False)
+        self.notebooks = QListWidget()
         for notebook in info.notebooks:
-            self._add_row(notebook.name, notebook.pages)
+            self._add_row(notebook.name)
         add = QPushButton(theme.icon("plus"), "Тетрадь")
-        add.clicked.connect(lambda: self._add_row("", None))
+        add.clicked.connect(self._add_new)
         remove = QPushButton(theme.icon("minus"), "Убрать")
         remove.clicked.connect(
-            lambda: self.notebooks.removeRow(self.notebooks.currentRow())
+            lambda: self.notebooks.takeItem(self.notebooks.currentRow())
         )
         notebook_buttons = QHBoxLayout()
         notebook_buttons.addWidget(add)
         notebook_buttons.addWidget(remove)
         notebook_buttons.addStretch(1)
-        new_entries = QLabel("Новые записи попадают в последнюю тетрадь списка.")
+        new_entries = QLabel(
+            "Тетрадь — бумажный журнал, откуда страницы: запись помнит тетрадь и "
+            "номера страниц, чтобы найти оригинал. Новые записи попадают в последнюю "
+            "тетрадь списка."
+        )
+        new_entries.setWordWrap(True)
         new_entries.setProperty("role", "muted")
         self.instructions = QPlainTextEdit(info.instructions)
         self.instructions.setPlaceholderText(INSTRUCTIONS_HINT)
-        self.inbox_watch = QLineEdit(str(info.inbox_watch or ""))
-        self.inbox_watch.setPlaceholderText(
-            "папка, куда телефон кладёт фото (iCloud Drive, Google Drive, Syncthing)"
-        )
-        choose = QPushButton("Выбрать…")
-        choose.clicked.connect(self._choose_folder)
-        watch_row = QHBoxLayout()
-        watch_row.addWidget(self.inbox_watch, 1)
-        watch_row.addWidget(choose)
         form = QFormLayout(self)
         form.addRow("Имя", self.name)
         notebooks = QVBoxLayout()
@@ -225,40 +275,125 @@ class JournalTab(QWidget):
         notebooks.addWidget(new_entries)
         form.addRow("Тетради", notebooks)
         form.addRow("Для модели", self.instructions)
-        form.addRow("Фото с телефона", watch_row)
 
-    def info(self) -> JournalInfo:
-        notebooks = []
-        for row in range(self.notebooks.rowCount()):
-            name = (self.notebooks.item(row, 0) or QTableWidgetItem("")).text().strip()
-            pages = (self.notebooks.item(row, 1) or QTableWidgetItem("")).text().strip()
-            if name:
-                notebooks.append(
-                    Notebook(name, int(pages) if pages.isdigit() else None)
-                )
-        folder = self.inbox_watch.text().strip()
+    def apply(self, info: JournalInfo) -> JournalInfo:
+        """`info` with what this tab sets."""
+        names = [
+            self.notebooks.item(i).text().strip() for i in range(self.notebooks.count())
+        ]
         return replace(
-            self._info,
-            name=self.name.text().strip() or self._info.name,
-            notebooks=tuple(notebooks),
+            info,
+            name=self.name.text().strip() or info.name,
+            notebooks=tuple(Notebook(n) for n in dict.fromkeys(names) if n),
             instructions=self.instructions.toPlainText().strip(),
-            inbox_watch=Path(folder).expanduser() if folder else None,
         )
 
-    def _add_row(self, name: str, pages: int | None) -> None:
-        row = self.notebooks.rowCount()
-        self.notebooks.insertRow(row)
-        self.notebooks.setItem(row, 0, QTableWidgetItem(name))
-        self.notebooks.setItem(
-            row, 1, QTableWidgetItem("" if pages is None else str(pages))
-        )
+    def _add_row(self, name: str) -> QListWidgetItem:
+        item = QListWidgetItem(name)
+        item.setFlags(item.flags() | Qt.ItemIsEditable)
+        self.notebooks.addItem(item)
+        return item
 
-    def _choose_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(
-            self, "Папка с фото телефона", self.inbox_watch.text()
+    def _add_new(self) -> None:
+        item = self._add_row("")
+        self.notebooks.setCurrentItem(item)
+        self.notebooks.editItem(item)
+
+
+class TagsTab(QWidget):
+    """The journal's tags, made, renamed and deleted by a person at once (renaming and
+    deleting change every entry with the tag), and whether the model may make its own.
+    """
+
+    def __init__(self, journal: JournalModel):
+        super().__init__()
+        self._journal = journal
+        self.model_tags = QCheckBox("Модель может придумывать новые теги")
+        self.model_tags.setChecked(journal.info.model_tags)
+        rule = QLabel(
+            "Выключено: модель ставит только теги из этого списка (или никаких, пока "
+            "список пуст). Включено: может добавить свои."
         )
-        if folder:
-            self.inbox_watch.setText(folder)
+        rule.setWordWrap(True)
+        rule.setProperty("role", "muted")
+        self.list = QListWidget()
+        self.list.currentItemChanged.connect(self._chosen)
+        add = QPushButton(theme.icon("plus"), "Новый тег…")
+        add.clicked.connect(self._add)
+        self.rename = QPushButton(theme.icon("pencil-outline"), "Переименовать…")
+        self.rename.clicked.connect(self._rename)
+        self.delete = QPushButton(theme.icon("trash-can-outline"), "Удалить")
+        self.delete.clicked.connect(self._delete)
+        buttons = QHBoxLayout()
+        buttons.addWidget(add)
+        buttons.addWidget(self.rename)
+        buttons.addWidget(self.delete)
+        buttons.addStretch(1)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.model_tags)
+        layout.addWidget(rule)
+        layout.addWidget(self.list, 1)
+        layout.addLayout(buttons)
+        self.refresh()
+
+    def apply(self, info: JournalInfo) -> JournalInfo:
+        return replace(info, model_tags=self.model_tags.isChecked())
+
+    def refresh(self, chosen: str | None = None) -> None:
+        self.list.clear()
+        for facet in self._journal.journal.tags():
+            item = QListWidgetItem(
+                f"#{facet.value}    {facet.count} зап."
+                if facet.count
+                else f"#{facet.value}"
+            )
+            item.setData(TAG, facet)
+            self.list.addItem(item)
+            if facet.value == chosen:
+                self.list.setCurrentItem(item)
+        self._chosen(self.list.currentItem())
+
+    def _current(self):
+        item = self.list.currentItem()
+        return item.data(TAG) if item else None
+
+    def _chosen(self, item: QListWidgetItem | None) -> None:
+        self.rename.setEnabled(item is not None)
+        self.delete.setEnabled(item is not None)
+
+    def _add(self) -> None:
+        name, ok = QInputDialog.getText(self, "Новый тег", "Тег:")
+        if ok and name.strip():
+            self._act(lambda: self._journal.add_tag(name))
+
+    def _rename(self) -> None:
+        facet = self._current()
+        if facet is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Переименовать тег", f"Новое имя #{facet.value}:", text=facet.value
+        )
+        if ok and name.strip() and name.strip() != facet.value:
+            self._act(lambda: self._journal.rename_tag(facet.value, name) or name)
+
+    def _delete(self) -> None:
+        facet = self._current()
+        if facet is None:
+            return
+        where = f" и из {facet.count} записей" if facet.count else ""
+        answer = QMessageBox.question(
+            self, "Удалить тег", f"Удалить тег #{facet.value} из журнала{where}?"
+        )
+        if answer == QMessageBox.Yes:
+            self._act(lambda: self._journal.delete_tag(facet.value))
+
+    def _act(self, action) -> None:
+        try:
+            chosen = action()
+        except JournalError as error:
+            QMessageBox.warning(self, "Теги", str(error))
+            return
+        self.refresh(normalize_label(chosen) if isinstance(chosen, str) else None)
 
 
 class UpdatesTab(QWidget):
@@ -298,11 +433,13 @@ class SettingsDialog(QDialog):
         self.resize(760, 600)
         self.models = ModelsTab(providers)
         self.journal_tab = JournalTab(journal.info)
+        self.tags_tab = TagsTab(journal)
         self.updates = UpdatesTab()
         self.updates.check_requested.connect(self.check_updates_requested)
         tabs = QTabWidget()
         tabs.addTab(self.models, "Модели")
         tabs.addTab(self.journal_tab, "Журнал")
+        tabs.addTab(self.tags_tab, "Теги")
         tabs.addTab(self.updates, "Обновления")
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
@@ -312,7 +449,8 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def accept(self) -> None:
-        info = self.journal_tab.info()
+        # Onto the journal as it is now: the tags tab changed it already
+        info = self.tags_tab.apply(self.journal_tab.apply(self._journal.info))
         if info != self._journal.info:
             self._journal.update_info(info)
         self.updates.save()

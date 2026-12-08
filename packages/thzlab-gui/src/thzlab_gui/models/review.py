@@ -23,6 +23,7 @@ class ReviewModel(QObject):
     proposed = Signal(object)  # an Entry the model would make of the pages now
     redigitize_failed = Signal(str)
     finished = Signal()  # nothing is left to review
+    counted = Signal()  # drafts came while reviewing: the count changed
 
     def __init__(
         self,
@@ -39,6 +40,7 @@ class ReviewModel(QObject):
         self.entry: Entry | None = None
         queue.proposed.connect(self._proposal_came)
         queue.failed.connect(self._failed)
+        queue.digitized.connect(self._draft_came)
 
     # What is under review
 
@@ -114,7 +116,6 @@ class ReviewModel(QObject):
             date=proposal.date,
             pages=proposal.pages,
             tags=proposal.tags,
-            devices=proposal.devices,
             summary=proposal.summary,
             body=proposal.body,
         )
@@ -171,6 +172,17 @@ class ReviewModel(QObject):
             except EntryNotFound:
                 self._order.remove(candidate)
         self._load(None)
+
+    def _draft_came(self, entry_id: str) -> None:
+        """A draft the model made while drafts are reviewed joins them; with none left
+        on the screen, it opens."""
+        if not self._drafts or entry_id in self._order:
+            return
+        self._order.append(entry_id)
+        if self.entry is None:
+            self._load(entry_id)
+        else:
+            self.counted.emit()
 
     def _proposal_came(self, entry_id: str, entry: Entry) -> None:
         if self.entry is not None and entry_id == self.entry.id:

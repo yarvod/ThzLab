@@ -49,10 +49,10 @@ UNUSED_QT = [
 # Chromium's UI strings: its fallback and the language of the window's people
 WEBENGINE_LOCALES = {"en-US.pak", "ru.pak"}
 # Plugins of QtGui's hook that no window loads (PDF as an image format, the
-# virtual keyboard) and the Qt libraries only they link: QtPdf.framework,
-# Qt6Pdf.dll, libqpdf.dylib, qpdf.dll, …
+# virtual keyboard) and the Qt libraries only they link: libqpdf.dylib, qpdf.dll,
+# Qt6VirtualKeyboard… QtPdf itself stays: the entry's reports are shown with it.
 UNUSED_BINARY = re.compile(
-    r"(^|/)(lib)?(qpdf|Qt6?Pdf|qtvirtualkeyboardplugin|Qt6?VirtualKeyboard)(\.|/|$)"
+    r"(^|/)(lib)?(qpdf|qtvirtualkeyboardplugin|Qt6?VirtualKeyboard)(\.|/|$)"
 )
 
 

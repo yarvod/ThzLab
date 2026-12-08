@@ -1,12 +1,15 @@
 import os
 import threading
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.application.errors import DigitizeError, JournalError, NotAJournal
 from thzlab_core.compose import find_journal, init_journal, open_journal
+from thzlab_core.domain.attachment import Kind
 from thzlab_core.domain.entry import Status
 from thzlab_core.domain.info import Notebook
 
@@ -16,7 +19,8 @@ TAKEN = datetime(2026, 12, 8, 14, 31).astimezone()
 def digitized_entry(journal, photo, name="p.jpg", taken=TAKEN):
     items = journal.add_to_inbox([photo(name, taken)])
     entry = journal.create_entry(items)
-    return journal.digitize(entry.id)
+    (draft,) = journal.digitize(entry.id)
+    return draft
 
 
 def test_init_makes_a_journal_and_finds_it_from_below(tmp_path):
@@ -53,7 +57,7 @@ def test_photos_of_an_entry_are_not_imported_again(journal, photo):
 
 
 def test_from_photos_to_an_accepted_entry(journal, photo):
-    journal.update_info(replace(journal.info, notebooks=(Notebook("Журнал 3", 200),)))
+    journal.update_info(replace(journal.info, notebooks=(Notebook("Журнал 3"),)))
     items = journal.add_to_inbox(
         [
             photo("a.jpg", TAKEN),
@@ -66,36 +70,38 @@ def test_from_photos_to_an_accepted_entry(journal, photo):
     assert entry.notebook == "Журнал 3"
     assert journal.inbox() == []
 
-    draft = journal.digitize(entry.id)
+    (draft,) = journal.digitize(entry.id)
     assert draft.status is Status.DRAFT
     assert draft.pages == (41, 42)
+    assert draft.tags == ()  # the journal has no tags, and the model makes none
     assert (
         len(draft.tables) == 1 and len(draft.diagrams) == 1 and len(draft.doubts) == 1
     )
     assert journal.count("status:draft") == 1
     (attempt,) = journal.attempts(entry.id)
-    assert attempt.model == "simulated" and attempt.answer.title == draft.title
+    assert attempt.model == "simulated"
+    assert attempt.answer.entries[0].title == draft.title
+    assert '"entries"' in attempt.raw and "[photo 2: JPEG" in attempt.prompt
 
     reviewed = journal.accept(entry.id)
     assert reviewed.status is Status.REVIEWED
     assert journal.count("status:draft") == 0
-    pages = journal.notebook_pages("Журнал 3")
-    assert pages.entries == {41: (entry.id,), 42: (entry.id,)}
-    assert pages.pages == 200 and 1 in pages.missing()
+    assert journal.count('page:42 notebook:"Журнал 3"') == 1
     assert len(items) == 2
 
 
 def test_search_filters_facets_and_tables(journal, photo):
+    journal.update_info(replace(journal.info, model_tags=True))
     entry = digitized_entry(journal, photo)
     note = journal.new_entry("Охлаждение", "Залили гелий в 10:40.\n")
-    journal.save(replace(note, tags=("cryo",)))
+    journal.save(replace(note, tags=("cryo",), date=date(2026, 12, 8)))
 
     assert [h.entry.id for h in journal.search("смесит")] == [entry.id]
     (hit,) = journal.search("гелий")
     start, end = hit.marks[0]
     assert hit.snippet[start:end] == "гелий"
     assert [h.entry.id for h in journal.search("#cryo")] == [note.id]
-    assert journal.count("@sr830 has:table has:diagram has:doubt") == 1
+    assert journal.count("#sis has:table has:diagram has:doubt") == 1
     assert journal.count("date:2026-12-08") == 2
     assert journal.count("date:2025") == 0
     assert journal.count("page:41") == 1
@@ -184,14 +190,79 @@ def test_propose_leaves_the_entry_as_it_is(journal, photo):
     assert [a.hint for a in journal.attempts(entry.id)] == ["", "две колонки"]
 
 
-def test_import_watched_copies_from_the_phone_folder(journal, photo):
-    phone = photo("IMG_1.jpg", TAKEN).parent
-    journal.update_info(replace(journal.info, inbox_watch=phone))
-    assert [i.name for i in journal.import_watched()] == ["IMG_1.jpg"]
-    assert journal.import_watched() == []
-    assert (phone / "IMG_1.jpg").exists()
-    journal.discard(journal.inbox())
-    assert journal.inbox() == []
+def test_one_photo_with_two_dates_makes_two_entries(journal, photo, monkeypatch):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    items = journal.add_to_inbox([photo("a.jpg", TAKEN)])
+    entry = journal.create_entry(items)
+    first, later = journal.digitize(entry.id)
+    assert first.id == entry.id and first.date == date(2026, 12, 8)
+    assert later.id != entry.id and later.date == date(2026, 12, 9)
+    assert later.status is Status.DRAFT and later.title == "Охлаждение криостата"
+    assert later.images == ("pages/p1.jpg",)
+    assert journal.page_path(later.id, later.images[0]).is_file()
+    assert journal.page_path(entry.id, first.images[0]).is_file()
+    assert [a.model for a in journal.attempts(later.id)] == ["simulated"]
+    assert journal.count("status:draft") == 2
+    # Read again, each entry gets what the model read under its own date
+    assert journal.propose(later.id).title == "Охлаждение криостата"
+    assert journal.propose(entry.id).title == first.title
+
+
+def test_the_model_uses_only_the_journals_tags_unless_let(journal, photo):
+    journal.add_tag("IV")
+    (draft,) = journal.digitize(
+        journal.create_entry(journal.add_to_inbox([photo("a.jpg", TAKEN)])).id
+    )
+    assert draft.tags == ("iv",)
+    journal.update_info(replace(journal.info, model_tags=True))
+    assert journal.propose(draft.id).tags == ("iv", "sis")
+
+
+def test_tags_made_renamed_and_deleted_by_hand(journal):
+    journal.add_tag("Cryo")
+    assert [(f.value, f.count) for f in journal.tags()] == [("cryo", 0)]
+    first = journal.save(replace(journal.new_entry("Первая"), tags=("cryo", "iv")))
+    journal.save(replace(journal.new_entry("Вторая"), tags=("iv",)))
+    assert [(f.value, f.count) for f in journal.tags()] == [("iv", 2), ("cryo", 1)]
+
+    assert journal.rename_tag("cryo", "IV") == (first.id,)  # two tags become one
+    assert journal.entry(first.id).tags == ("iv",)
+    assert journal.info.tags == ("iv",)
+    assert journal.history(first.id)  # an entry changed keeps its version
+
+    assert len(journal.delete_tag("iv")) == 2
+    assert journal.tags() == [] and journal.info.tags == ()
+    assert journal.entry(first.id).tags == ()
+    with pytest.raises(JournalError):
+        journal.add_tag(" # ")
+
+
+def test_attachments_are_kept_as_written_and_told_as_they_are(journal, tmp_path):
+    measurement = Path.home() / ".thzlab-test-not-there"
+    inside = journal.root / "data" / "2026-12-08"
+    (inside / "plots").mkdir(parents=True)
+    (inside / "report.pdf").write_bytes(b"%PDF")
+    (inside / "plots" / "iv.PDF").write_bytes(b"%PDF")
+    (inside / "1_iv.csv").write_text("v,i\n", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere.pdf"
+    elsewhere.write_bytes(b"%PDF")
+    entry = journal.new_entry("IV")
+
+    attached = journal.attach(entry.id, [inside, elsewhere, measurement, inside])
+    assert attached.attachments == (
+        "data/2026-12-08",
+        str(elsewhere.resolve()),
+        "~/.thzlab-test-not-there",
+    )
+    folder, report, missing = journal.attachments(attached)
+    assert folder.kind is Kind.FOLDER and folder.path == inside
+    assert [p.name for p in folder.reports] == ["report.pdf", "iv.PDF"]
+    assert report.kind is Kind.FILE and report.reports == (elsewhere.resolve(),)
+    assert missing.kind is Kind.MISSING and missing.reports == ()
+
+    detached = journal.detach(entry.id, "data/2026-12-08")
+    assert detached.attachments == attached.attachments[1:]
+    assert inside.is_dir()  # the folder itself stays
 
 
 def test_saved_searches(journal):
@@ -206,6 +277,20 @@ def test_saved_searches(journal):
     reopened.close()
 
 
+def test_a_journal_of_an_older_version_opens(journal):
+    """`inbox_watch`, the phone's folder of earlier versions, is no longer read; a
+    `thzlab.toml` that still names it opens, and the next save drops it."""
+    config = journal.root / "thzlab.toml"
+    config.write_text(
+        config.read_text(encoding="utf-8") + 'inbox_watch = "~/Phone"\n',
+        encoding="utf-8",
+    )
+    reopened = open_journal(journal.root, simulate=True)
+    reopened.update_info(replace(reopened.info, instructions="Vb — смещение"))
+    assert "inbox_watch" not in config.read_text(encoding="utf-8")
+    reopened.close()
+
+
 def test_digitize_in_a_worker_while_reading(journal, photo):
     items = journal.add_to_inbox([photo("a.jpg", TAKEN)])
     entry = journal.create_entry(items)
@@ -216,5 +301,5 @@ def test_digitize_in_a_worker_while_reading(journal, photo):
         journal.search("смеситель")
         journal.facets()
     worker.join()
-    assert done[0].status is Status.DRAFT
+    assert done[0][0].status is Status.DRAFT
     assert journal.summary(entry.id).status is Status.DRAFT

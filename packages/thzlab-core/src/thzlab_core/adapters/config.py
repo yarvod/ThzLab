@@ -1,5 +1,6 @@
 """Settings: the journal's `thzlab.toml`, and the program's model servers
-(`providers.toml` in the person's settings folder, keys in the system's keyring)."""
+(`providers.toml` in the person's settings folder, keys in the system's keyring) and
+where its log goes."""
 
 from __future__ import annotations
 
@@ -13,11 +14,12 @@ import platformdirs
 
 from thzlab_core.adapters.atomic import write_atomic
 from thzlab_core.application.errors import JournalError, NotAJournal
-from thzlab_core.application.providers import Provider
+from thzlab_core.application.providers import Kind, Provider
 from thzlab_core.domain.info import JournalInfo, Notebook, SavedSearch
 
 JOURNAL_FILE = "thzlab.toml"
 PROVIDERS_FILE = "providers.toml"
+LOG_FILE = "thzlab.log"
 KEYRING_SERVICE = "thzlab"
 # Another settings folder for the program (tests, a second setup)
 CONFIG_DIR_VARIABLE = "THZLAB_CONFIG_DIR"
@@ -30,9 +32,20 @@ def program_config_dir() -> Path:
     return Path(platformdirs.user_config_dir("ThzLab", appauthor=False))
 
 
-class _NotebookFile(msgspec.Struct, omit_defaults=True):
+def program_log_file() -> Path:
+    """The program's log: in the person's log folder, or in the settings folder the
+    tests (or a second setup) name."""
+    override = os.environ.get(CONFIG_DIR_VARIABLE)
+    folder = (
+        Path(override) / "logs"
+        if override
+        else Path(platformdirs.user_log_dir("ThzLab", appauthor=False))
+    )
+    return folder / LOG_FILE
+
+
+class _NotebookFile(msgspec.Struct):
     name: str
-    pages: int | None = None
 
 
 class _SearchFile(msgspec.Struct):
@@ -43,7 +56,8 @@ class _SearchFile(msgspec.Struct):
 class _JournalFile(msgspec.Struct, omit_defaults=True):
     name: str = ""
     instructions: str = ""
-    inbox_watch: str = ""
+    model_tags: bool = False
+    tags: list[str] = msgspec.field(default_factory=list)
     notebooks: list[_NotebookFile] = msgspec.field(default_factory=list)
     searches: list[_SearchFile] = msgspec.field(default_factory=list)
 
@@ -64,15 +78,13 @@ class TomlConfig:
             ) from None
         except msgspec.DecodeError as error:
             raise JournalError(f"{self._file}: {error}") from error
-        watch = Path(data.inbox_watch).expanduser() if data.inbox_watch else None
         return JournalInfo(
             name=data.name or self._root.name,
             root=self._root,
-            notebooks=tuple(Notebook(n.name, n.pages) for n in data.notebooks),
+            notebooks=tuple(Notebook(n.name) for n in data.notebooks),
             instructions=data.instructions,
-            inbox_watch=self._root / watch
-            if watch and not watch.is_absolute()
-            else watch,
+            tags=tuple(data.tags),
+            model_tags=data.model_tags,
             searches=tuple(SavedSearch(s.name, s.query) for s in data.searches),
         )
 
@@ -80,17 +92,39 @@ class TomlConfig:
         data = _JournalFile(
             name=info.name,
             instructions=info.instructions,
-            inbox_watch=str(info.inbox_watch) if info.inbox_watch else "",
-            notebooks=[_NotebookFile(n.name, n.pages) for n in info.notebooks],
+            model_tags=info.model_tags,
+            tags=list(info.tags),
+            notebooks=[_NotebookFile(n.name) for n in info.notebooks],
             searches=[_SearchFile(s.name, s.query) for s in info.searches],
         )
         write_atomic(self._file, msgspec.toml.encode(data))
 
 
-class _ProviderFile(msgspec.Struct):
+class _ProviderFile(msgspec.Struct, omit_defaults=True):
     name: str
-    base_url: str
-    model: str
+    base_url: str = ""
+    model: str = ""
+    kind: str = Kind.API.value
+    command: str = ""
+
+    @staticmethod
+    def of(provider: Provider) -> "_ProviderFile":
+        return _ProviderFile(
+            provider.name,
+            provider.base_url,
+            provider.model,
+            provider.kind.value,
+            provider.command,
+        )
+
+    def provider(self) -> Provider:
+        return Provider(
+            self.name,
+            self.base_url,
+            self.model,
+            kind=Kind(self.kind),
+            command=self.command,
+        )
 
 
 class _ProvidersFile(msgspec.Struct, omit_defaults=True):
@@ -111,13 +145,16 @@ class ProvidersFile:
             return [], None
         except msgspec.DecodeError as error:
             raise JournalError(f"{self._file}: {error}") from error
-        providers = [Provider(p.name, p.base_url, p.model) for p in data.providers]
+        try:
+            providers = [p.provider() for p in data.providers]
+        except ValueError as error:  # a kind this version does not know
+            raise JournalError(f"{self._file}: {error}") from error
         return providers, data.default or None
 
     def save(self, providers: list[Provider], default: str | None) -> None:
         data = _ProvidersFile(
             default=default or "",
-            providers=[_ProviderFile(p.name, p.base_url, p.model) for p in providers],
+            providers=[_ProviderFile.of(p) for p in providers],
         )
         write_atomic(self._file, msgspec.toml.encode(data))
 

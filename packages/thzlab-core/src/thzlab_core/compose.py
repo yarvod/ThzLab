@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from thzlab_core.adapters.attachments import FileAttachments
 from thzlab_core.adapters.clock import SystemClock
 from thzlab_core.adapters.config import (
     JOURNAL_FILE,
@@ -33,7 +34,8 @@ from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.adapters.sqlite_index import SqliteIndex
 from thzlab_core.application.errors import JournalError
 from thzlab_core.application.journal import Journal
-from thzlab_core.application.providers import Provider, Providers
+from thzlab_core.application.ports import Digitizer
+from thzlab_core.application.providers import Kind, Provider, Providers
 from thzlab_core.domain.info import JournalInfo
 
 INDEX_FILE = "index.sqlite"
@@ -64,6 +66,7 @@ def open_journal(
         inbox=InboxFolder(root),
         index=SqliteIndex(root / DERIVED / INDEX_FILE),
         images=PillowImages(root / DERIVED),
+        attachments=FileAttachments(root),
         clock=SystemClock(),
         digitizer=digitizer,
     )
@@ -94,7 +97,7 @@ def init_journal(
 def open_providers(config_dir: Path | None = None) -> Providers:
     """The person's model servers (`providers.toml` of the program, keys in the keyring)."""
     return Providers(
-        ProvidersFile(config_dir or program_config_dir()), KeyringKeys(), _openai
+        ProvidersFile(config_dir or program_config_dir()), KeyringKeys(), digitizer_for
     )
 
 
@@ -104,3 +107,19 @@ def _simulated(provider: str | None) -> SimulatedDigitizer:
 
 def _openai(provider: Provider, key: str | None) -> OpenAIDigitizer:
     return OpenAIDigitizer(provider.base_url, provider.model, key)
+
+
+def _codex(provider: Provider, key: str | None) -> Digitizer:
+    # Imported when Codex reads: the ACP SDK and pydantic take most of a second to load,
+    # which every start of the command line would pay
+    from thzlab_core.adapters.codex_digitizer import CodexDigitizer
+
+    return CodexDigitizer(provider.command, provider.model)
+
+
+_DIGITIZERS = {Kind.API: _openai, Kind.CODEX: _codex}
+
+
+def digitizer_for(provider: Provider, key: str | None) -> Digitizer:
+    """The model of a provider, by its kind."""
+    return _DIGITIZERS[provider.kind](provider, key)

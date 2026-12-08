@@ -43,8 +43,7 @@ FIELDS = (
     "notebook",
     "pages",
     "tags",
-    "devices",
-    "links",
+    "attachments",
     "images",
     "summary",
 )
@@ -99,6 +98,16 @@ class FileStore:
         return self._entries / entry_id / ENTRY_FILE
 
     def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        return self._put_pages(entry_id, files, shutil.move)
+
+    def copy_pages(
+        self, source_id: str, images: Sequence[str], entry_id: str
+    ) -> tuple[str, ...]:
+        source = self.entry_dir(source_id)
+        return self._put_pages(entry_id, [source / i for i in images], shutil.copy2)
+
+    def _put_pages(self, entry_id: str, files: Sequence[Path], put) -> tuple[str, ...]:
+        """Photos into the entry's `pages/` as p1, p2…, after those it has."""
         pages = self.entry_dir(entry_id) / PAGES
         pages.mkdir(parents=True, exist_ok=True)
         taken = [int(p.stem[1:]) for p in pages.iterdir() if p.stem[1:].isdigit()]
@@ -107,7 +116,7 @@ class FileStore:
         for source in files:
             number += 1
             target = pages / f"p{number}{source.suffix.lower()}"
-            shutil.move(source, target)
+            put(source, target)
             names.append(f"{PAGES}/{target.name}")
         return tuple(names)
 
@@ -238,8 +247,7 @@ def parse_entry(entry_id: str, text: str, modified: datetime) -> Entry:
             notebook=str(meta.get("notebook") or ""),
             pages=tuple(int(p) for p in meta.get("pages") or ()),
             tags=_strings(meta.get("tags")),
-            devices=_strings(meta.get("devices")),
-            links=_strings(meta.get("links")),
+            attachments=_strings(meta.get("attachments")),
             images=_strings(meta.get("images")),
             summary=str(meta.get("summary") or ""),
             body=body,
@@ -258,8 +266,7 @@ def derived_data(entry: Entry) -> dict:
         "notebook": entry.notebook,
         "pages": list(entry.pages),
         "tags": list(entry.tags),
-        "devices": list(entry.devices),
-        "links": list(entry.links),
+        "attachments": list(entry.attachments),
         "summary": entry.summary,
         "tables": [
             {

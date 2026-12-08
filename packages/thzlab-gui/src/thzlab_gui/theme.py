@@ -25,7 +25,6 @@ from thzlab_gui.colors import (
     ON_ACCENT,
     PANEL,
     SIDEBAR,
-    TEAL,
     TEXT,
     WINDOW,
 )
@@ -72,11 +71,19 @@ QPushButton[chip="true"] {{
     padding: 1px 8px; min-height: 16px; color: {TEXT};
 }}
 QPushButton[chip="true"]:hover {{ border-color: {ACCENT}; color: {ACCENT}; }}
-QPushButton[chip="device"] {{
+QToolButton[attachment] {{
     background: {ALTERNATE}; border: 1px solid {BORDER}; border-radius: 10px;
-    padding: 1px 8px; min-height: 16px; color: {TEAL};
+    padding: 1px 20px 1px 6px; min-height: 16px; color: {TEXT};
 }}
-QPushButton[chip="device"]:hover {{ border-color: {TEAL}; }}
+QToolButton[attachment]:hover {{ border-color: {ACCENT}; }}
+QToolButton[attachment="missing"] {{ color: {MUTED}; }}
+QToolButton[attachment]::menu-button {{
+    border-left: 1px solid {BORDER}; width: 16px;
+    border-top-right-radius: 10px; border-bottom-right-radius: 10px;
+}}
+QToolButton[attachment]::menu-arrow {{
+    image: url("{ARROWS}/down-normal.svg"); width: 9px; height: 5px;
+}}
 QLineEdit, QAbstractSpinBox, QComboBox, QPlainTextEdit, QTextEdit {{
     background: {BASE}; border: 1px solid {BORDER}; border-radius: 3px; padding: 2px 6px;
     selection-background-color: {ACCENT}; selection-color: {ON_ACCENT};
@@ -164,6 +171,7 @@ QGroupBox::title {{
 QWidget[bar="true"] {{ background: {WINDOW}; }}
 QWidget[bar="header"] {{ background: {WINDOW}; border-bottom: 1px solid {BORDER}; }}
 QWidget[bar="footer"] {{ background: {WINDOW}; border-top: 1px solid {BORDER}; }}
+QWidget[bar="queue"] {{ background: {PANEL}; border-bottom: 1px solid {BORDER}; }}
 QWidget[surface="base"] {{ background: {BASE}; }}
 QLabel[role="title"] {{ color: {TEXT}; font-size: 15pt; font-weight: bold; }}
 QLabel[role="heading"] {{ color: {ACCENT}; font-size: 11pt; font-weight: bold; }}

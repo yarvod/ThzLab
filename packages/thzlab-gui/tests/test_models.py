@@ -3,8 +3,9 @@ from datetime import date, datetime
 
 from conftest import wait_until
 from PySide6.QtCore import Qt
+from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.domain.entry import Status
-from thzlab_gui.models.digitizing import DigitizeQueue
+from thzlab_gui.models.digitizing import DigitizeQueue, State
 from thzlab_gui.models.entries import DayRow, EntryListModel, EntryRow, day_label
 from thzlab_gui.models.inbox import InboxModel
 from thzlab_gui.models.journal import JournalModel
@@ -28,14 +29,14 @@ def test_search_toggles_filters_and_keeps_one_of_a_kind(app):
     search.changed.connect(seen.append)
 
     search.toggle("#sis")
-    search.toggle("@sr830")
-    assert search.text == "#sis @sr830"
+    search.toggle("#iv")
+    assert search.text == "#sis #iv"
     assert search.has("#sis")
     search.toggle("#sis")
-    assert search.text == "@sr830"
+    assert search.text == "#iv"
     search.set_filter("date", "date:2026-12-01")
     search.set_filter("date", "date:2026-12-08")
-    assert search.text == "@sr830 date:2026-12-08"
+    assert search.text == "#iv date:2026-12-08"
     assert seen[-1] == search.text
     search.set_text("смес iv")
     assert search.marks() == ("смес", "iv")
@@ -183,3 +184,54 @@ def test_tables_of_the_found_entries_merge_by_columns(app, journal):
     assert not grid.doubtful(grid.index(0, 2))
     search.set_text("один")
     assert len(tables.refs) == 1
+
+
+def test_the_queue_pauses_resumes_stops_and_retries(app, journal, photo):
+    model, search, queue, inbox = models(journal)
+    inbox.import_paths(
+        [photo(f"{i}.jpg", datetime(2026, 12, 8, 10 + i)) for i in range(3)]
+    )
+    progress = []
+    queue.progress.connect(lambda: progress.append(queue.finished))
+
+    queue.pause()
+    made = inbox.digitize(inbox.groups[0] + inbox.groups[1] + inbox.groups[2], False)
+    assert queue.count(State.WAITING) == 3 and queue.pending == 3
+    assert all(queue.is_waiting(i) for i in made)
+    queue.resume()
+    wait_until(lambda: queue.pending == 0)
+    assert queue.count(State.DONE) == 3 and progress[-1] == 3
+    assert queue.average_seconds() is not None and queue.seconds_left() is None
+
+    inbox.import_paths([photo("late.jpg", datetime(2026, 12, 9, 9))])
+    queue.pause()
+    (late,) = inbox.digitize(inbox.groups[0], together=True)
+    assert len(queue.items) == 1  # the batch that ended gave way to a new one
+    queue.stop()
+    assert queue.count(State.STOPPED) == 1 and queue.pending == 0
+    assert journal.entry(late).status is Status.DIGITIZING
+    assert queue.interrupted() == [late]
+    queue.retry_failed()
+    wait_until(lambda: queue.pending == 0)
+    assert journal.entry(late).status is Status.DRAFT
+    assert queue.interrupted() == []
+
+
+def test_drafts_of_every_date_on_a_photo_join_the_review(
+    app, journal, photo, monkeypatch
+):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    model, search, queue, inbox = models(journal)
+    review = ReviewModel(model, queue)
+    review.open_drafts()
+    assert review.entry is None
+    entries = EntryListModel(model, search)
+    inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
+
+    (entry_id,) = inbox.digitize(inbox.groups[0], together=True)
+    wait_until(lambda: queue.pending == 0)
+
+    (item,) = queue.items
+    assert item.drafts[0] == entry_id and len(item.drafts) == 2
+    assert review.entry.id == entry_id and review.count == 2
+    assert entries.total == 2

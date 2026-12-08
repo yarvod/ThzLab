@@ -3,6 +3,9 @@
 The answer is held to the JSON schema of `Digitized` (`response_format: json_schema`,
 strict). A server that does not take a schema gets `json_object` with the schema in the
 prompt instead, and keeps getting it.
+
+What it sends and gets is told to the logger `thzlab_core.model` (the photos by size,
+never their bytes, and never the key).
 """
 
 from __future__ import annotations
@@ -10,14 +13,20 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import time
 from collections.abc import Sequence
-from importlib import resources
 from urllib.parse import urlparse
 
 import requests
 from PIL import Image
 
+from thzlab_core.adapters.prompting import (
+    schema_in_prompt,
+    shown,
+    system_text,
+    told,
+)
 from thzlab_core.application.errors import DigitizeError
 from thzlab_core.domain.digitized import (
     AnswerError,
@@ -31,11 +40,7 @@ TIMEOUT = 300  # seconds: several pages at full size take a minute or two
 CHECK_TIMEOUT = 60
 _SCHEMA_NAME = "digitized"
 
-
-def prompt() -> str:
-    return (resources.files("thzlab_core") / "prompts" / "digitize.md").read_text(
-        encoding="utf-8"
-    )
+log = logging.getLogger("thzlab_core.model")
 
 
 class OpenAIDigitizer:
@@ -60,9 +65,17 @@ class OpenAIDigitizer:
         self, pages: Sequence[bytes], context: DigitizeContext
     ) -> Digitization:
         started = time.monotonic()
-        system = _system(context)
-        content = [{"type": "text", "text": _told(context, len(pages))}]
+        system = system_text(context)
+        user = told(context, len(pages))
+        content = [{"type": "text", "text": user}]
         content += [_image(page) for page in pages]
+        log.info(
+            "%s @ %s: %d page(s), %d KB",
+            self.model,
+            self.server,
+            len(pages),
+            sum(len(p) for p in pages) // 1024,
+        )
         messages = [
             {"role": "system", "content": system},
             {"role": "user", "content": content},
@@ -80,7 +93,11 @@ class OpenAIDigitizer:
             if reply is None:
                 self._takes_schema = False
         if not self._takes_schema:
-            messages[0] = {"role": "system", "content": system + _schema_in_prompt()}
+            log.info(
+                "%s takes no JSON schema: the schema goes in the prompt", self.server
+            )
+            system += schema_in_prompt()
+            messages[0] = {"role": "system", "content": system}
             reply = self._post(
                 {
                     "model": self.model,
@@ -89,20 +106,38 @@ class OpenAIDigitizer:
                 },
                 self._timeout,
             )
-        try:
-            answer = decode(_content(reply))
-        except AnswerError as error:
-            raise DigitizeError(
-                f"{self.model}: the answer is not the expected JSON: {error}"
-            ) from error
+        sent = shown(system, user, pages)
+        raw = _content(reply, sent)
+        seconds = round(time.monotonic() - started, 1)
         usage = reply.get("usage") or {}
+        log.info(
+            "%s answered in %.1f s, tokens %s in / %s out:\n%s",
+            self.model,
+            seconds,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+            raw,
+        )
+        try:
+            answer = decode(raw)
+        except AnswerError as error:
+            log.warning(
+                "%s: the answer is not the expected JSON: %s", self.model, error
+            )
+            raise DigitizeError(
+                f"{self.model}: the answer is not the expected JSON: {error}",
+                prompt=sent,
+                raw=raw,
+            ) from error
         return Digitization(
             answer=answer,
             model=reply.get("model") or self.model,
             server=self.server,
-            seconds=round(time.monotonic() - started, 1),
+            seconds=seconds,
             tokens_in=usage.get("prompt_tokens"),
             tokens_out=usage.get("completion_tokens"),
+            prompt=sent,
+            raw=raw,
         )
 
     def check(self) -> str:
@@ -128,7 +163,7 @@ class OpenAIDigitizer:
             },
             CHECK_TIMEOUT,
         )
-        return _content(reply).strip()
+        return _content(reply, "").strip()
 
     def _post(
         self, payload: dict, timeout: float, schema_refusal_allowed: bool = False
@@ -141,14 +176,21 @@ class OpenAIDigitizer:
                 self._url, json=payload, headers=headers, timeout=timeout
             )
         except requests.Timeout as error:
+            log.warning("%s did not answer in %.0f s", self.server, timeout)
             raise DigitizeError(
                 f"{self.server} did not answer in {timeout:.0f} s"
             ) from error
         except requests.ConnectionError as error:
+            log.warning("cannot reach %s: %s", self._url, error)
             raise DigitizeError(f"cannot reach {self._url}: {error}") from error
+        if not response.ok:
+            log.warning(
+                "%s answered %d: %s", self.server, response.status_code, response.text
+            )
         if response.status_code in (401, 403):
             raise DigitizeError(
-                f"{self.server} refused the key ({response.status_code}): {_message(response)}"
+                f"{self.server} refused the key ({response.status_code}): {_message(response)}",
+                raw=response.text,
             )
         if (
             response.status_code in (400, 422)
@@ -158,39 +200,16 @@ class OpenAIDigitizer:
             return None
         if not response.ok:
             raise DigitizeError(
-                f"{self.server} answered {response.status_code}: {_message(response)}"
+                f"{self.server} answered {response.status_code}: {_message(response)}",
+                raw=response.text,
             )
         try:
             return response.json()
         except ValueError as error:
             raise DigitizeError(
-                f"{self.server} answered something that is not JSON"
+                f"{self.server} answered something that is not JSON",
+                raw=response.text,
             ) from error
-
-
-def _system(context: DigitizeContext) -> str:
-    text = prompt()
-    if context.instructions.strip():
-        text += (
-            "\nThe journal's own instructions:\n\n"
-            + context.instructions.strip()
-            + "\n"
-        )
-    return text
-
-
-def _told(context: DigitizeContext, pages: int) -> str:
-    """What the model is told besides the photos."""
-    lines = [f"The {pages} photo(s) are the pages of one entry, in order."]
-    if context.tags:
-        lines.append("Existing tags of the journal: " + ", ".join(context.tags))
-    if context.devices:
-        lines.append("Existing devices of the journal: " + ", ".join(context.devices))
-    if context.notebooks:
-        lines.append("Notebooks of the journal: " + ", ".join(context.notebooks))
-    if context.hint:
-        lines.append("A hint from the person: " + context.hint)
-    return "\n".join(lines)
 
 
 def _image(data: bytes, mime: str = "image/jpeg") -> dict:
@@ -205,24 +224,22 @@ def _schema_format() -> dict:
     }
 
 
-def _schema_in_prompt() -> str:
-    return (
-        "\nAnswer with one JSON object only, matching this JSON schema:\n\n"
-        + json.dumps(schema(), ensure_ascii=False)
-        + "\n"
-    )
-
-
-def _content(reply: dict) -> str:
+def _content(reply: dict, sent: str) -> str:
+    """The text of the model's message (`sent`: what it was told, kept with an error)."""
+    raw = json.dumps(reply, ensure_ascii=False)
     try:
         message = reply["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as error:
-        raise DigitizeError(f"the reply has no message: {str(reply)[:200]}") from error
+        raise DigitizeError(
+            f"the reply has no message: {raw[:200]}", prompt=sent, raw=raw
+        ) from error
     if message.get("refusal"):
-        raise DigitizeError(f"the model refused: {message['refusal']}")
+        raise DigitizeError(
+            f"the model refused: {message['refusal']}", prompt=sent, raw=raw
+        )
     content = message.get("content")
     if not content:
-        raise DigitizeError("the model answered nothing")
+        raise DigitizeError("the model answered nothing", prompt=sent, raw=raw)
     return content
 
 

@@ -1,5 +1,5 @@
 """The search index in SQLite (`.thzlab/index.sqlite`): FTS5 over titles, summaries,
-bodies and labels; tags, devices, pages and tables beside it for filters and facets.
+bodies and tags; tags, pages and tables beside it for filters and facets.
 
 It is derived: a schema of another version is dropped and built again from the files.
 Every thread gets its own connection; WAL lets a window read while another process or a
@@ -18,7 +18,7 @@ from thzlab_core.domain.entry import Entry, EntrySummary, Status, summarize
 from thzlab_core.domain.markdown import Table, plain
 from thzlab_core.domain.query import Facet, Facets, Has, Hit, Query, TableRef
 
-SCHEMA_VERSION = 2  # 2: stamps are text (adapters/files.py)
+SCHEMA_VERSION = 3  # 2: stamps are text (adapters/files.py); 3: no devices
 _MARK_START = ""  # private-use characters around matched words of a snippet
 _MARK_END = ""
 _SNIPPET_TOKENS = 16
@@ -40,7 +40,6 @@ CREATE TABLE entries(
     notebook_key TEXT NOT NULL,
     pages TEXT NOT NULL,
     tags TEXT NOT NULL,
-    devices TEXT NOT NULL,
     summary TEXT NOT NULL,
     first_line TEXT NOT NULL,
     image TEXT,
@@ -62,7 +61,6 @@ CREATE VIRTUAL TABLE search USING fts5(
 """
 _TABLES = ("entries", "labels", "pages", "entry_tables", "search")
 _TAG = "tag"
-_DEVICE = "device"
 
 
 class SqliteIndex:
@@ -83,8 +81,8 @@ class SqliteIndex:
             self._remove(db, entry.id)
             n = db.execute(
                 "INSERT INTO entries(id, stamp, title, date, day, created, updated, status,"
-                " notebook, notebook_key, pages, tags, devices, summary, first_line, image,"
-                " tables, diagrams, doubts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " notebook, notebook_key, pages, tags, summary, first_line, image,"
+                " tables, diagrams, doubts) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry.id,
                     stamp,
@@ -98,7 +96,6 @@ class SqliteIndex:
                     entry.notebook.casefold(),
                     json.dumps(entry.pages),
                     json.dumps(entry.tags, ensure_ascii=False),
-                    json.dumps(entry.devices, ensure_ascii=False),
                     entry.summary,
                     summary.first_line,
                     summary.image,
@@ -109,8 +106,7 @@ class SqliteIndex:
             ).lastrowid
             db.executemany(
                 "INSERT INTO labels(n, kind, value) VALUES (?, ?, ?)",
-                [(n, _TAG, t) for t in entry.tags]
-                + [(n, _DEVICE, d) for d in entry.devices],
+                [(n, _TAG, t) for t in entry.tags],
             )
             db.executemany(
                 "INSERT INTO pages(n, page) VALUES (?, ?)",
@@ -127,7 +123,7 @@ class SqliteIndex:
                     entry.title,
                     entry.summary,
                     plain(entry.body),
-                    " ".join(entry.tags + entry.devices),
+                    " ".join(entry.tags),
                 ),
             )
 
@@ -200,7 +196,6 @@ class SqliteIndex:
         return Facets(
             total=db.execute(f"SELECT COUNT(*) FROM ({matched})", params).fetchone()[0],
             tags=labels(_TAG),
-            devices=labels(_DEVICE),
             notebooks=grouped("notebook", "COUNT(*) DESC, v"),
             statuses=grouped("status", "COUNT(*) DESC, v"),
             months=grouped("substr(day, 1, 7)", "v DESC"),
@@ -220,17 +215,6 @@ class SqliteIndex:
             TableRef(entry_id, title, date.fromisoformat(day), i, _table(data))
             for entry_id, title, day, i, data in rows
         ]
-
-    def pages(self, notebook: str) -> dict[int, tuple[str, ...]]:
-        found: dict[int, list[str]] = {}
-        rows = self._db().execute(
-            "SELECT p.page, e.id FROM pages p JOIN entries e ON e.n = p.n"
-            " WHERE e.notebook_key = ? ORDER BY p.page, e.day, e.created",
-            (notebook.casefold(),),
-        )
-        for page, entry_id in rows:
-            found.setdefault(page, []).append(entry_id)
-        return {page: tuple(ids) for page, ids in found.items()}
 
     def close(self) -> None:
         with self._lock:
@@ -283,12 +267,11 @@ def _matching(query: Query) -> tuple[str, str, list]:
         source = "entries e JOIN search ON search.rowid = e.n"
         clauses.append("search MATCH ?")
         params.append(expression)
-    for kind, values in ((_TAG, query.tags), (_DEVICE, query.devices)):
-        for value in values:
-            clauses.append(
-                f"e.n IN (SELECT n FROM labels WHERE kind = '{kind}' AND value = ?)"
-            )
-            params.append(value)
+    for value in query.tags:
+        clauses.append(
+            f"e.n IN (SELECT n FROM labels WHERE kind = '{_TAG}' AND value = ?)"
+        )
+        params.append(value)
     if query.notebook:
         clauses.append("e.notebook_key = ?")
         params.append(query.notebook.casefold())
@@ -317,7 +300,8 @@ def _matching(query: Query) -> tuple[str, str, list]:
 
 def _fts(query: Query) -> str:
     """The FTS5 expression of the query's words and phrases: each quoted, the last word
-    a prefix while it is typed. Words of punctuation alone find nothing and are left out."""
+    a prefix while it is typed. Words of punctuation alone find nothing and are left out.
+    """
     words = [w for w in query.words if any(ch.isalnum() for ch in w)]
     terms = [_quoted(p) for p in query.phrases if any(ch.isalnum() for ch in p)]
     for i, word in enumerate(words):
@@ -356,7 +340,6 @@ def _summary(row: sqlite3.Row) -> EntrySummary:
         notebook=row["notebook"],
         pages=tuple(json.loads(row["pages"])),
         tags=tuple(json.loads(row["tags"])),
-        devices=tuple(json.loads(row["devices"])),
         summary=row["summary"],
         first_line=row["first_line"],
         image=row["image"],

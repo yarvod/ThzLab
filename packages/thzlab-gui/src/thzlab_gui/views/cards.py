@@ -1,4 +1,4 @@
-"""Cards of the list of entries: the first page's picture, the title, tags and devices,
+"""Cards of the list of entries: the first page's picture, the title, tags,
 the line where a search matched (its words lit), and marks for what the entry holds.
 A day's heading is a row of its own."""
 
@@ -133,9 +133,7 @@ class CardDelegate(QStyledItemDelegate):
         painter.setFont(small)
         x = left
         limit = right - badges_width - 8
-        for text, color in [(f"#{t}", colors.ACCENT) for t in entry.tags] + [
-            (f"@{d}", colors.TEAL) for d in entry.devices
-        ]:
+        for text, color in [(f"#{t}", colors.ACCENT) for t in entry.tags]:
             advance = small_metrics.horizontalAdvance(text)
             if x + advance > limit:
                 break

@@ -34,10 +34,11 @@ from PySide6.QtWidgets import (
 from thzlab_core.domain.entry import Status
 
 from thzlab_gui import settings, theme
-from thzlab_gui.models.digitizing import DigitizeQueue
+from thzlab_gui.models.digitizing import DigitizeQueue, State
 from thzlab_gui.models.entries import EntryListModel
 from thzlab_gui.models.inbox import InboxModel
 from thzlab_gui.models.journal import JournalModel
+from thzlab_gui.models.log import LogBook
 from thzlab_gui.models.navigation import NavigationModel
 from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.review import ReviewModel
@@ -47,11 +48,13 @@ from thzlab_gui.models.thumbnails import Thumbnails
 from thzlab_gui.models.update_check import UpdateCheck
 from thzlab_gui.screens import Screen
 from thzlab_gui.version import __version__
+from thzlab_gui.views.attempts_view import AttemptsDialog
 from thzlab_gui.views.calendar_view import CalendarView
 from thzlab_gui.views.entry_list import EntryList
 from thzlab_gui.views.entry_view import EntryView
 from thzlab_gui.views.inbox_view import InboxView
-from thzlab_gui.views.notebook_view import NotebookView
+from thzlab_gui.views.log_view import LogDialog
+from thzlab_gui.views.queue_view import QueueView
 from thzlab_gui.views.review_view import ReviewView
 from thzlab_gui.views.search_bar import SearchBar
 from thzlab_gui.views.settings_dialog import SettingsDialog
@@ -77,9 +80,11 @@ class MainWindow(QMainWindow):
         update_check: UpdateCheck,
         html_view: Callable[[], QWidget] | None = None,
         parent: QWidget | None = None,
+        log_file: Path | None = None,
     ):
         super().__init__(parent)
         html_view = html_view or default_factory()
+        self.log = LogBook(log_file, self)
         self.journal = journal
         self.providers = providers
         self.update_check = update_check
@@ -113,7 +118,7 @@ class MainWindow(QMainWindow):
         )
         self.tables_view = TablesView(self.tables, self.search)
         self.calendar_view = CalendarView(self.navigation)
-        self.notebook_view = NotebookView(journal, self.navigation)
+        self.queue_view = QueueView(self.queue, journal)
 
         entries_page = QSplitter(Qt.Horizontal)
         entries_page.addWidget(self.entry_list)
@@ -121,13 +126,18 @@ class MainWindow(QMainWindow):
         entries_page.setStretchFactor(1, 1)
         entries_page.setSizes([420, 760])
         self._remember(entries_page, ENTRIES_SPLITTER)
+        review_page = QWidget()
+        review_layout = QVBoxLayout(review_page)
+        review_layout.setContentsMargins(0, 0, 0, 0)
+        review_layout.setSpacing(0)
+        review_layout.addWidget(self.queue_view)
+        review_layout.addWidget(self.review_view, 1)
         self.screens: dict[Screen, QWidget] = {
             Screen.ENTRIES: entries_page,
             Screen.INBOX: self.inbox_view,
-            Screen.REVIEW: self.review_view,
+            Screen.REVIEW: review_page,
             Screen.TABLES: self.tables_view,
             Screen.CALENDAR: self.calendar_view,
-            Screen.NOTEBOOK: self.notebook_view,
         }
         self.stack = QStackedWidget()
         for screen in self.screens.values():
@@ -171,7 +181,7 @@ class MainWindow(QMainWindow):
         if screen is Screen.REVIEW and self.screen is not Screen.REVIEW:
             self.review.open_drafts()
         self.stack.setCurrentWidget(self.screens[screen])
-        self.sidebar.mark_screen(screen, self.notebook_view.notebook)
+        self.sidebar.mark_screen(screen)
 
     def open_entry(self, entry_id: str) -> None:
         """Show an entry in the list, the search cleared when it hides the entry."""
@@ -237,6 +247,20 @@ class MainWindow(QMainWindow):
         dialog.open()
         return dialog
 
+    def show_log(self) -> LogDialog:
+        dialog = LogDialog(self.log, self)
+        dialog.open()
+        return dialog
+
+    def show_attempts(self, entry_id: str) -> AttemptsDialog:
+        """What the model was told and answered for an entry."""
+        journal = self.journal.journal
+        summary = journal.summary(entry_id)
+        title = (summary.title if summary else "") or entry_id
+        dialog = AttemptsDialog(journal.attempts(entry_id), title, self)
+        dialog.open()
+        return dialog
+
     def check_updates(self) -> None:
         """Asked by a person: say what came of it either way."""
         self._asked_for_updates = True
@@ -268,10 +292,18 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         if self.queue.pending:
+            waiting = self.queue.count(State.WAITING)
+            later = (
+                f" Ещё {waiting} в очереди: их можно будет распознать при следующем "
+                "запуске (экран «Проверка»)."
+                if waiting
+                else ""
+            )
             answer = QMessageBox.question(
                 self,
                 "Модель ещё читает",
-                f"Модель ещё читает записей: {self.queue.pending}. Дождаться и закрыть?",
+                f"Модель читает записей: {self.queue.pending - waiting}. Дождаться их и "
+                f"закрыть?{later}",
             )
             if answer != QMessageBox.Yes:
                 event.ignore()
@@ -282,6 +314,7 @@ class MainWindow(QMainWindow):
         self.queue.wait()
         self.thumbnails.wait()
         self.update_check.wait()
+        self.log.close()
         super().closeEvent(event)
 
     # Assembling
@@ -352,7 +385,10 @@ class MainWindow(QMainWindow):
     def _status_bar(self) -> None:
         self._path_label = QLabel(str(self.journal.root))
         self._count_label = QLabel()
-        self._busy_label = QLabel()
+        self._busy_label = QToolButton()
+        self._busy_label.setAutoRaise(True)
+        self._busy_label.setToolTip("Очередь модели: открыть «Проверку»")
+        self._busy_label.clicked.connect(lambda: self.show_screen(Screen.REVIEW))
         self._broken_label = QLabel()
         bar = self.statusBar()
         bar.addWidget(self._path_label)
@@ -366,8 +402,17 @@ class MainWindow(QMainWindow):
         self._count_label.setText(
             f"записей: {total}" if found == total else f"найдено {found} из {total}"
         )
-        busy = self.queue.pending
-        self._busy_label.setText(f"распознаётся: {busy}" if busy else "")
+        queue = self.queue
+        if queue.items and queue.pending:
+            paused = " · пауза" if queue.paused else ""
+            self._busy_label.setText(
+                f"модель: {queue.finished} из {len(queue.items)}{paused}"
+            )
+        else:
+            self._busy_label.setText(
+                f"модель читает: {queue.pending}" if queue.pending else ""
+            )
+        self._busy_label.setVisible(bool(self._busy_label.text()))
         broken = len(self.journal.broken)
         self._broken_label.setText(f"⚠ не читаются записей: {broken}" if broken else "")
         self._broken_label.setToolTip(
@@ -402,6 +447,9 @@ class MainWindow(QMainWindow):
                 title, QKeySequence(keys), lambda s=screen: self.show_screen(s)
             )
         help_menu = bar.addMenu("Справка")
+        help_menu.addAction(
+            "Журнал программы…", QKeySequence("Ctrl+Shift+L"), self.show_log
+        )
         help_menu.addAction("Проверить обновления…", self.check_updates)
         about = help_menu.addAction("О ThzLab", self._about)
         about.setMenuRole(QAction.AboutRole)
@@ -416,8 +464,6 @@ class MainWindow(QMainWindow):
 
     def _connect(self) -> None:
         self.sidebar.screen_requested.connect(self.show_screen)
-        self.sidebar.notebook_requested.connect(self._show_notebook)
-        self.notebook_view.notebook_changed.connect(self._notebook_changed)
         self.search_bar.save_requested.connect(self.save_search)
         self.search.changed.connect(self._searched)
         # The list chose its first entry as it was made, before anyone listened
@@ -431,16 +477,19 @@ class MainWindow(QMainWindow):
         self.entry_view.retry_requested.connect(self.queue.digitize)
         self.entry_view.redigitize_requested.connect(self._redigitize)
         self.entry_view.delete_requested.connect(self.delete_entry)
+        self.entry_view.attempts_requested.connect(self.show_attempts)
+        self.review_view.attempts_requested.connect(self.show_attempts)
         self.inbox_view.import_requested.connect(self.choose_photos)
         self.inbox_view.entries_made.connect(self._sent_to_model)
         self.review_view.back_requested.connect(self._back_from_review)
         self.tables_view.entry_requested.connect(self.open_entry)
-        self.notebook_view.entry_requested.connect(self.open_entry)
         self.calendar_view.day_chosen.connect(self._day_chosen)
         self.journal.entries_changed.connect(self._entries_changed)
         self.journal.info_changed.connect(self._info_changed)
         self.navigation.changed.connect(self._update_status)
         self.queue.busy_changed.connect(lambda _n: self._update_status())
+        self.queue.progress.connect(self._update_status)
+        self.queue_view.entry_requested.connect(self._queue_entry)
         self.queue.failed.connect(
             lambda entry_id, message: self.statusBar().showMessage(
                 f"Не распознано: {message}", STATUS_MESSAGE_MS
@@ -469,7 +518,7 @@ class MainWindow(QMainWindow):
         """A search shows what it finds; a draft being corrected is kept first."""
         if self.screen is Screen.REVIEW and self.review.dirty:
             self.review.save()
-        if self.screen in (Screen.INBOX, Screen.REVIEW, Screen.NOTEBOOK):
+        if self.screen in (Screen.INBOX, Screen.REVIEW):
             self.show_screen(Screen.ENTRIES)
 
     def _activated(self, entry_id: str) -> None:
@@ -478,6 +527,13 @@ class MainWindow(QMainWindow):
             self.review_entry(entry_id)
         else:
             self.entry_view.setFocus()
+
+    def _queue_entry(self, entry_id: str) -> None:
+        summary = self.journal.journal.summary(entry_id)
+        if summary is not None and summary.status is Status.DRAFT:
+            self.review_entry(entry_id)
+        elif summary is not None:
+            self.open_entry(entry_id)
 
     def _redigitize(self, entry_id: str) -> None:
         self.review_entry(entry_id)
@@ -494,14 +550,6 @@ class MainWindow(QMainWindow):
         self.show_screen(Screen.ENTRIES)
         if current:
             self.entry_list.select(current)
-
-    def _show_notebook(self, name: str) -> None:
-        self.notebook_view.show_notebook(name)
-        self.show_screen(Screen.NOTEBOOK)
-
-    def _notebook_changed(self, name: str) -> None:
-        if self.screen is Screen.NOTEBOOK:
-            self.sidebar.mark_screen(Screen.NOTEBOOK, name)
 
     def _day_chosen(self, day) -> None:
         self.search.set_filter("date", f"date:{day.isoformat()}")

@@ -9,4 +9,3 @@ class Screen(enum.Enum):
     REVIEW = "review"  # a draft beside its photos: the main screen
     TABLES = "tables"  # the tables of the entries found
     CALENDAR = "calendar"  # entries by day
-    NOTEBOOK = "notebook"  # a paper notebook's pages: which are digitized

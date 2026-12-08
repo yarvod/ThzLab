@@ -1,5 +1,6 @@
 """The window's colours: dark with an orange accent, as ThzDAQ. No Qt here: the theme
-(theme.py) and the pages the viewer shows (render.py) both take them from this module."""
+(theme.py) and the pages the viewer shows (render.py) both take them from this module.
+"""
 
 ACCENT = "#f39c12"
 ACCENT_DARK = "#c77c02"

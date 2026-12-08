@@ -11,10 +11,15 @@ import secrets
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
-from thzlab_core.application.digitizing import context_for, failed, succeeded
+from thzlab_core.application.digitizing import (
+    context_for,
+    failed,
+    journal_tags,
+    succeeded,
+)
 from thzlab_core.application.errors import (
     BrokenEntry,
     DigitizeError,
@@ -22,6 +27,7 @@ from thzlab_core.application.errors import (
     JournalError,
 )
 from thzlab_core.application.ports import (
+    Attachments,
     Clock,
     ConfigStore,
     Digitizer,
@@ -30,12 +36,27 @@ from thzlab_core.application.ports import (
     InboxStore,
     SearchIndex,
 )
-from thzlab_core.domain.digitized import Attempt, Digitization, apply
-from thzlab_core.domain.entry import Entry, EntrySummary, Status, Version
+from thzlab_core.domain.attachment import Attachment
+from thzlab_core.domain.digitized import (
+    Attempt,
+    DigitizeContext,
+    Digitization,
+    DigitizedEntry,
+    apply,
+    pick,
+)
+from thzlab_core.domain.entry import (
+    Entry,
+    EntrySummary,
+    Status,
+    Version,
+    merge_labels,
+    normalize_label,
+)
 from thzlab_core.domain.grouping import DEFAULT_GAP, InboxItem, suggest_groups
 from thzlab_core.domain.ids import new_entry_id
-from thzlab_core.domain.info import JournalInfo, NotebookPages, SavedSearch
-from thzlab_core.domain.query import Facets, Hit, Query, TableRef, parse
+from thzlab_core.domain.info import JournalInfo, SavedSearch
+from thzlab_core.domain.query import Facet, Facets, Hit, Query, TableRef, parse
 
 DEFAULT_LIMIT = 200
 
@@ -62,6 +83,7 @@ class Journal:
         inbox: InboxStore,
         index: SearchIndex,
         images: Images,
+        attachments: Attachments,
         clock: Clock,
         digitizer: Callable[[str | None], Digitizer],
     ):
@@ -70,6 +92,7 @@ class Journal:
         self._inbox = inbox
         self._index = index
         self._images = images
+        self._attachments = attachments
         self._clock = clock
         self._digitizer = digitizer
         self._info = config.load()
@@ -86,7 +109,7 @@ class Journal:
         return self._info.root
 
     def update_info(self, info: JournalInfo) -> JournalInfo:
-        """Name, notebooks, instructions for the model, the inbox folder."""
+        """Name, notebooks, tags, instructions for the model, saved searches."""
         with self._lock:
             self._config.save(info)
             self._info = self._config.load()
@@ -105,6 +128,50 @@ class Journal:
 
     def close(self) -> None:
         self._index.close()
+
+    # Tags
+
+    def tags(self) -> list[Facet]:
+        """The journal's tags and how many entries have each: those of its entries, the
+        most used first, then those a person made that no entry has yet."""
+        used = self._index.facets(Query())
+        counts = {f.value: f.count for f in used.tags}
+        return [Facet(t, counts.get(t, 0)) for t in journal_tags(self._info, used)]
+
+    def add_tag(self, name: str) -> str:
+        """A tag of the journal before any entry has it; as the journal spells it."""
+        tag = _tag(name)
+        with self._lock:
+            if tag not in self._info.tags:
+                self.update_info(replace(self._info, tags=(*self._info.tags, tag)))
+            return tag
+
+    def rename_tag(self, old: str, new: str) -> tuple[str, ...]:
+        """`old` becomes `new` (as `normalize_label` spells it) in every entry; two tags
+        become one when `new` is one already. The entries changed."""
+        tag = _tag(new)
+        with self._lock:
+            changed = self._tagged(old)
+            for entry_id in changed:
+                entry = self._entries.read(entry_id)
+                renamed = [tag if t == old else t for t in entry.tags]
+                self.save(replace(entry, tags=merge_labels((), renamed)))
+            kept = [tag if t == old else t for t in self._info.tags]
+            self.update_info(replace(self._info, tags=merge_labels((), kept)))
+            return changed
+
+    def delete_tag(self, name: str) -> tuple[str, ...]:
+        """The tag out of every entry and of the journal; the entries changed."""
+        with self._lock:
+            changed = self._tagged(name)
+            for entry_id in changed:
+                entry = self._entries.read(entry_id)
+                self.save(
+                    replace(entry, tags=tuple(t for t in entry.tags if t != name))
+                )
+            kept = tuple(t for t in self._info.tags if t != name)
+            self.update_info(replace(self._info, tags=kept))
+            return changed
 
     # The inbox
 
@@ -126,14 +193,6 @@ class Journal:
                 known.add(digest)
                 added.append(self._images.describe(self._inbox.add(path)))
             return added
-
-    def import_watched(self) -> list[InboxItem]:
-        """Copy new photos from the journal's inbox folder (a phone's synced folder); the
-        folder keeps them."""
-        folder = self._info.inbox_watch
-        if folder is None:
-            return []
-        return self.add_to_inbox([folder])
 
     def suggest_groups(
         self, items: Sequence[InboxItem] | None = None, gap: timedelta = DEFAULT_GAP
@@ -231,6 +290,27 @@ class Journal:
     def thumbnail(self, photo: Path, size: int = 256) -> Path:
         return self._images.thumbnail(photo, size)
 
+    def attachments(self, entry: Entry) -> list[Attachment]:
+        """The folders and files attached to an entry, as they are now."""
+        return [self._attachments.describe(text) for text in entry.attachments]
+
+    def attach(self, entry_id: str, paths: Iterable[Path]) -> Entry:
+        """Attach folders or files (a measurement's data, its reports); one attached
+        already is not attached again."""
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            spelled = [self._attachments.spell(p) for p in paths]
+            added = tuple(dict.fromkeys((*entry.attachments, *spelled)))
+            return self.save(replace(entry, attachments=added))
+
+    def detach(self, entry_id: str, text: str) -> Entry:
+        """Take an attachment off the entry (`text` as the entry keeps it); the folder or
+        file itself stays where it is."""
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            kept = tuple(a for a in entry.attachments if a != text)
+            return self.save(replace(entry, attachments=kept))
+
     def history(self, entry_id: str) -> list[Version]:
         """Earlier versions of an entry, the newest first."""
         return self._entries.versions(entry_id)
@@ -243,13 +323,15 @@ class Journal:
 
     def digitize(
         self, entry_id: str, provider: str | None = None, hint: str = ""
-    ) -> Entry:
-        """Read the entry's pages with a model (the default server when none is named);
-        the entry becomes a draft of what it read. If the model fails, an entry that had
-        no text yet becomes `failed`, and DigitizeError says why."""
+    ) -> tuple[Entry, ...]:
+        """Read the entry's pages with a model (the default server when none is named).
+        The pages may hold several entries, one per date written: the entry becomes a
+        draft of the first, and each other one a new draft with copies of the photos.
+        The drafts, the entry's first. If the model fails, an entry that had no text yet
+        becomes `failed`, and DigitizeError says why."""
         entry = self._entries.read(entry_id)
         try:
-            result = self._read_pages(entry, provider, hint)
+            result, context, attempt = self._read_pages(entry, provider, hint)
         except DigitizeError:
             if entry.status in (Status.DIGITIZING, Status.FAILED):
                 with self._lock:
@@ -262,20 +344,29 @@ class Journal:
                     )
             raise
         with self._lock:
+            now = self._clock.now()
             current = self._entries.read(entry_id)
-            return self._store(
-                apply(current, result.answer, self._clock.now()),
-                keep_history=current.status is not Status.DIGITIZING,
-            )
+            first, *others = result.answer.entries
+            drafts = [
+                self._store(
+                    apply(current, first, now, context.allowed_tags(first.tags)),
+                    keep_history=current.status is not Status.DIGITIZING,
+                )
+            ]
+            for read in others:
+                drafts.append(self._split_off(current, read, now, context, attempt))
+            return tuple(drafts)
 
     def propose(
         self, entry_id: str, provider: str | None = None, hint: str = ""
     ) -> Entry:
         """Read the pages again; the entry as the model would make it, not saved (`save`
-        it if a person takes it). The attempt is kept either way."""
+        it if a person takes it). Of several entries on its photos, the one of its
+        date. The attempt is kept either way."""
         entry = self._entries.read(entry_id)
-        result = self._read_pages(entry, provider, hint)
-        return apply(entry, result.answer, self._clock.now())
+        result, context, _ = self._read_pages(entry, provider, hint)
+        read = pick(result.answer, entry)
+        return apply(entry, read, self._clock.now(), context.allowed_tags(read.tags))
 
     def attempts(self, entry_id: str) -> list[Attempt]:
         """Every digitizing of the entry, the latest last: model, time, tokens, answer."""
@@ -298,12 +389,6 @@ class Journal:
     def tables(self, query: str | Query = "") -> list[TableRef]:
         """The tables of the entries a query finds."""
         return self._index.tables(_query(query))
-
-    def notebook_pages(self, notebook: str) -> NotebookPages:
-        """Which pages of a notebook entries cover."""
-        found = self._index.pages(notebook)
-        size = next((n.pages for n in self._info.notebooks if n.name == notebook), None)
-        return NotebookPages(notebook, size or max(found, default=0), found)
 
     def sync(self) -> Changes:
         """Bring the index up to the files (edited elsewhere, pulled with git, written by
@@ -353,19 +438,50 @@ class Journal:
 
     def _read_pages(
         self, entry: Entry, provider: str | None, hint: str
-    ) -> Digitization:
+    ) -> tuple[Digitization, DigitizeContext, Attempt]:
         """Ask the model; keep the attempt in `digitized.json` whatever comes of it."""
         digitizer = self._digitizer(provider)
         at = self._clock.now()
+        context = context_for(self._info, self._index.facets(Query()), hint)
         try:
             pages = self._pages_for_model(entry)
-            context = context_for(self._info, self._index.facets(Query()), hint)
             result = digitizer.digitize(pages, context)
         except DigitizeError as error:
             self._entries.add_attempt(entry.id, failed(digitizer, error, at, hint))
             raise
-        self._entries.add_attempt(entry.id, succeeded(result, at, hint))
-        return result
+        attempt = succeeded(result, at, hint)
+        self._entries.add_attempt(entry.id, attempt)
+        return result, context, attempt
+
+    def _split_off(
+        self,
+        source: Entry,
+        read: DigitizedEntry,
+        now: datetime,
+        context: DigitizeContext,
+        attempt: Attempt,
+    ) -> Entry:
+        """Another entry found on the photos of `source`: a draft of its own, with
+        copies of the photos and the attempt that found it."""
+        entry_id = self._new_id()
+        entry = Entry(
+            id=entry_id,
+            created=now,
+            updated=now,
+            status=Status.DIGITIZING,
+            notebook=source.notebook,
+            images=self._entries.copy_pages(source.id, source.images, entry_id),
+        )
+        self._entries.add_attempt(entry_id, attempt)
+        return self._store(
+            apply(entry, read, now, context.allowed_tags(read.tags)),
+            keep_history=False,
+        )
+
+    def _tagged(self, tag: str) -> tuple[str, ...]:
+        query = Query(tags=(tag,))
+        found = self._index.search(query, self._index.count(query), 0)
+        return tuple(hit.entry.id for hit in found)
 
     def _pages_for_model(self, entry: Entry) -> list[bytes]:
         if not entry.images:
@@ -381,3 +497,10 @@ class Journal:
 
 def _query(query: str | Query) -> Query:
     return parse(query) if isinstance(query, str) else query
+
+
+def _tag(name: str) -> str:
+    tag = normalize_label(name)
+    if not tag:
+        raise JournalError("a tag needs a name")
+    return tag

@@ -1,9 +1,20 @@
 """Digitizing in the background: entries wait for their model in a queue, the window
-keeps working, and each answer is told when it comes."""
+keeps working, and each answer is told when it comes.
+
+The queue is a batch a person can follow and steer: how many entries are read, wait or
+failed, and Pause (no new entry goes to the model; those it reads now finish), Resume,
+Stop (those waiting leave the queue and stay `digitizing`: the entry offers to read them
+again). A request already sent cannot be taken back from the server, so it finishes.
+Reading an entry again for a person under review goes apart from the batch, at once.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import enum
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal
 from thzlab_core.domain.entry import Entry
@@ -13,11 +24,34 @@ from thzlab_gui.models.workers import Outcome, Workers
 
 # Pages go to a server one entry after another, two at a time
 THREADS = 2
+DIGITIZING = "status:digitizing"
+log = logging.getLogger("thzlab_gui.queue")
 
 
-@dataclass(frozen=True)
-class _Digitize:
+class State(enum.Enum):
+    WAITING = "waiting"
+    READING = "reading"
+    DONE = "done"
+    FAILED = "failed"
+    STOPPED = "stopped"  # left the queue before the model read it
+
+
+@dataclass(eq=False)
+class QueueItem:
+    """An entry of the batch and what came of it."""
+
     entry_id: str
+    provider: str | None = None
+    hint: str = ""
+    state: State = State.WAITING
+    started: float | None = None  # time.monotonic() as the model got it
+    seconds: float | None = None
+    message: str = ""  # why it failed
+    drafts: tuple[str, ...] = field(default_factory=tuple)  # the drafts it made
+
+    @property
+    def pending(self) -> bool:
+        return self.state in (State.WAITING, State.READING)
 
 
 @dataclass(frozen=True)
@@ -26,58 +60,180 @@ class _Propose:
 
 
 class DigitizeQueue(QObject):
-    digitized = Signal(str)  # entry id: it is a draft now
+    digitized = Signal(str)  # entry id: it is a draft now (each draft made is told)
     proposed = Signal(str, object)  # entry id, the Entry as the model would make it
     failed = Signal(str, str)  # entry id, why
     busy_changed = Signal(int)  # how many entries wait or are read
+    progress = Signal()  # the batch changed: an item, its state, the pause
 
-    def __init__(self, journal: JournalModel, parent: QObject | None = None):
+    def __init__(
+        self,
+        journal: JournalModel,
+        parent: QObject | None = None,
+        threads: int = THREADS,
+    ):
         super().__init__(parent)
         self._journal = journal
-        self._workers = Workers(THREADS, self)
+        self._threads = threads
+        self._workers = Workers(threads, self)
         self._workers.done.connect(self._done)
-        self._waiting: set[str] = set()
+        self._proposals = Workers(1, self)
+        self._proposals.done.connect(self._proposal_done)
+        self._proposing: set[str] = set()
+        self.items: list[QueueItem] = []
+        self.paused = False
+
+    # What the batch is
 
     @property
     def pending(self) -> int:
-        return self._workers.pending
+        """Entries waiting or read now, re-readings for the review among them."""
+        return sum(item.pending for item in self.items) + len(self._proposing)
+
+    def count(self, state: State) -> int:
+        return sum(item.state is state for item in self.items)
+
+    @property
+    def finished(self) -> int:
+        """Entries of the batch the model is through with, read or failed."""
+        return self.count(State.DONE) + self.count(State.FAILED)
 
     def is_waiting(self, entry_id: str) -> bool:
-        return entry_id in self._waiting
+        return entry_id in self._proposing or any(
+            item.entry_id == entry_id and item.pending for item in self.items
+        )
+
+    def average_seconds(self) -> float | None:
+        """How long the model took for an entry of this batch, on average."""
+        times = [item.seconds for item in self.items if item.seconds is not None]
+        return sum(times) / len(times) if times else None
+
+    def seconds_left(self) -> float | None:
+        """About how long the rest of the batch takes, when it can be told."""
+        average = self.average_seconds()
+        left = self.count(State.WAITING) + self.count(State.READING)
+        if average is None or not left:
+            return None
+        return average * left / self._threads
+
+    def interrupted(self) -> list[str]:
+        """Entries still `digitizing` that no model reads: the program was closed, or a
+        person stopped the queue."""
+        found = self._journal.journal.search(DIGITIZING)
+        return [hit.entry.id for hit in found if not self.is_waiting(hit.entry.id)]
+
+    # Asked of it
 
     def digitize(self, entry_id: str, provider: str | None = None, hint: str = ""):
-        """Read the entry's pages; it becomes a draft (or `failed`)."""
-        journal = self._journal.journal
-        self._start(
-            _Digitize(entry_id), lambda: journal.digitize(entry_id, provider, hint)
-        )
+        """Read the entry's pages; it becomes a draft (or `failed`). A batch that ended
+        gives way to a new one."""
+        if not any(item.pending for item in self.items):
+            self.items = [item for item in self.items if item.pending]
+        self.items.append(QueueItem(entry_id, provider, hint))
+        self._changed()
+
+    def digitize_all(self, entry_ids: list[str]) -> None:
+        for entry_id in entry_ids:
+            self.digitize(entry_id)
 
     def propose(self, entry_id: str, provider: str | None = None, hint: str = ""):
-        """Read the pages again without saving: `proposed` brings the entry it would be."""
+        """Read the pages again without saving, apart from the batch: `proposed` brings
+        the entry it would be."""
         journal = self._journal.journal
-        self._start(
+        self._proposing.add(entry_id)
+        self._proposals.start(
             _Propose(entry_id), lambda: journal.propose(entry_id, provider, hint)
         )
-
-    def wait(self) -> None:
-        self._workers.wait()
-
-    def _start(self, key, work) -> None:
-        self._waiting.add(key.entry_id)
-        self._workers.start(key, work)
         self.busy_changed.emit(self.pending)
 
+    def pause(self) -> None:
+        self.paused = True
+        log.info("paused: %d waiting", self.count(State.WAITING))
+        self._changed()
+
+    def resume(self) -> None:
+        self.paused = False
+        log.info("resumed: %d waiting", self.count(State.WAITING))
+        self._changed()
+
+    def stop(self) -> None:
+        """Those waiting leave the queue; those read now finish."""
+        for item in self.items:
+            if item.state is State.WAITING:
+                item.state = State.STOPPED
+        if self.count(State.STOPPED):
+            log.info("stopped: %d left the queue", self.count(State.STOPPED))
+        self.paused = False
+        self._changed()
+
+    def retry_failed(self) -> None:
+        """The failed and stopped entries of the batch wait for the model again."""
+        for item in self.items:
+            if item.state in (State.FAILED, State.STOPPED):
+                item.state, item.message, item.seconds = State.WAITING, "", None
+        log.info("again: %d waiting", self.count(State.WAITING))
+        self._changed()
+
+    def wait(self) -> None:
+        """Until the model ends what it reads now (closing the window); the waiting ones
+        stay `digitizing` and are offered again next time."""
+        self.stop()
+        self._workers.wait()
+        self._proposals.wait()
+
+    # Inside
+
+    def _changed(self) -> None:
+        self._dispatch()
+        self.busy_changed.emit(self.pending)
+        self.progress.emit()
+
+    def _dispatch(self) -> None:
+        if self.paused:
+            return
+        reading = self.count(State.READING)
+        for item in self.items:
+            if reading >= self._threads:
+                return
+            if item.state is State.WAITING:
+                item.state, item.started = State.READING, time.monotonic()
+                log.info("%s goes to the model", item.entry_id)
+                self._workers.start(item, self._work(item))
+                reading += 1
+
+    def _work(self, item: QueueItem) -> Callable[[], tuple[Entry, ...]]:
+        journal = self._journal.journal
+        return lambda: journal.digitize(item.entry_id, item.provider, item.hint)
+
     def _done(self, outcome: Outcome) -> None:
-        key = outcome.key
-        self._waiting.discard(key.entry_id)
-        if isinstance(key, _Digitize):
-            # The entry changed either way: a draft, or failed
-            self._journal.touched(key.entry_id)
+        item: QueueItem = outcome.key
+        item.seconds = round(time.monotonic() - (item.started or time.monotonic()), 1)
         if outcome.failed:
-            self.failed.emit(key.entry_id, outcome.message)
-        elif isinstance(key, _Digitize):
-            self.digitized.emit(key.entry_id)
+            item.state, item.message = State.FAILED, outcome.message
+            log.warning("%s failed: %s", item.entry_id, outcome.message)
+            # The entry changed: `failed` with what the model said
+            self._journal.touched(item.entry_id)
+            self.failed.emit(item.entry_id, outcome.message)
         else:
-            entry: Entry = outcome.result
-            self.proposed.emit(key.entry_id, entry)
+            drafts: tuple[Entry, ...] = outcome.result
+            item.state, item.drafts = State.DONE, tuple(d.id for d in drafts)
+            log.info(
+                "%s read in %.1f s: %s",
+                item.entry_id,
+                item.seconds,
+                ", ".join(item.drafts),
+            )
+            self._journal.touched(item.entry_id)
+            self._journal.made(*item.drafts[1:])
+            for draft in drafts:
+                self.digitized.emit(draft.id)
+        self._changed()
+
+    def _proposal_done(self, outcome: Outcome) -> None:
+        entry_id = outcome.key.entry_id
+        self._proposing.discard(entry_id)
+        if outcome.failed:
+            self.failed.emit(entry_id, outcome.message)
+        else:
+            self.proposed.emit(entry_id, outcome.result)
         self.busy_changed.emit(self.pending)

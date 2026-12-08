@@ -1,5 +1,5 @@
-"""The sidebar: the inbox and the review, the journal's views, its notebooks, tags,
-devices and saved searches. Every item is a place: a screen and a search line, so
+"""The sidebar: the inbox and the review, the journal's views, its tags and saved
+searches. Every item is a place: a screen and a search line, so
 filters add up and any view can be saved as a search."""
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ class ScreenPlace(Place):
 
 @dataclass(frozen=True)
 class TokenPlace(Place):
-    """A tag or a device: added to the search, taken away by a second click."""
+    """A tag: added to the search, taken away by a second click."""
 
     key: str
     token: str
@@ -62,21 +62,8 @@ class TokenPlace(Place):
         sidebar.screen_requested.emit(Screen.ENTRIES)
 
 
-@dataclass(frozen=True)
-class NotebookPlace(Place):
-    key: str
-    notebook: str
-
-    def open(self, sidebar: "Sidebar") -> None:
-        sidebar.notebook_requested.emit(self.notebook)
-
-    def is_current(self, sidebar: "Sidebar") -> bool:
-        return sidebar.screen is Screen.NOTEBOOK and sidebar.notebook == self.notebook
-
-
 class Sidebar(QTreeWidget):
     screen_requested = Signal(object)  # Screen
-    notebook_requested = Signal(str)
 
     def __init__(
         self,
@@ -88,7 +75,6 @@ class Sidebar(QTreeWidget):
         self.search = search
         self._navigation = navigation
         self.screen = Screen.ENTRIES
-        self.notebook = ""  # the one the notebook's screen shows
         self.setProperty("sidebar", "true")
         self.setColumnCount(2)
         self.setHeaderHidden(True)
@@ -102,8 +88,8 @@ class Sidebar(QTreeWidget):
         navigation.changed.connect(self.rebuild)
         self.rebuild()
 
-    def mark_screen(self, screen: Screen, notebook: str = "") -> None:
-        self.screen, self.notebook = screen, notebook
+    def mark_screen(self, screen: Screen) -> None:
+        self.screen = screen
         self.rebuild()
 
     def rebuild(self) -> None:
@@ -133,17 +119,7 @@ class Sidebar(QTreeWidget):
             "calendar-month-outline",
         )
         self._item(ScreenPlace("tables", Screen.TABLES), "Таблицы", "table")
-        if nav.notebooks:
-            self._section("Тетради")
-            for notebook in nav.notebooks:
-                self._item(
-                    NotebookPlace(f"notebook:{notebook.name}", notebook.name),
-                    notebook.name,
-                    "book-open-page-variant-outline",
-                    f"{notebook.covered}/{notebook.pages}" if notebook.pages else "",
-                )
         self._labels("Теги", "tag", "pound", nav.tags)
-        self._labels("Приборы", "device", "chip", nav.devices)
         if nav.searches:
             self._section("Поиски")
             for saved in nav.searches:

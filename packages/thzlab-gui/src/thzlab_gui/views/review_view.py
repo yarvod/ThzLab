@@ -95,8 +95,6 @@ class _Metadata(QWidget):
         self.pages.textEdited.connect(self._pages_edited)
         self.tags = ChipInput(normalize_label, "true", "тег, Enter")
         self.tags.changed.connect(lambda v: model.edit(tags=v))
-        self.devices = ChipInput(normalize_label, "device", "прибор, Enter")
-        self.devices.changed.connect(lambda v: model.edit(devices=v))
         self.summary = QPlainTextEdit()
         self.summary.setFixedHeight(80)
         self.summary.textChanged.connect(
@@ -110,31 +108,24 @@ class _Metadata(QWidget):
         form.addRow("Тетрадь", self.notebook)
         form.addRow("Страницы", self.pages)
         form.addRow("Теги", self.tags)
-        form.addRow("Приборы", self.devices)
         form.addRow("Кратко", self.summary)
 
     def fill(self, entry: Entry) -> None:
         """Show an entry; what is set here is not an edit of a person."""
-        blockers = [
-            QSignalBlocker(w)
-            for w in (self.notebook, self.summary, self.tags, self.devices)
-        ]
+        blockers = [QSignalBlocker(w) for w in (self.notebook, self.summary, self.tags)]
         self.title.setText(entry.title)
         self.date.setText(entry.date.isoformat() if entry.date else "")
         self._mark(self.date, False)
         self.notebook.clear()
-        names = [n.name for n in self._navigation.notebooks]
+        names = self._navigation.notebooks
         self.notebook.addItems(
             names if entry.notebook in names else [*names, entry.notebook]
         )
         self.notebook.setCurrentText(entry.notebook)
         self.pages.setText(pages_line(entry.pages))
         self._mark(self.pages, False)
-        labels = self._navigation.labels
-        self.tags.set_words([f.value for f in labels.tags])
-        self.devices.set_words([f.value for f in labels.devices])
+        self.tags.set_words(self._navigation.tags_of_journal)
         self.tags.set_values(entry.tags)
-        self.devices.set_values(entry.devices)
         self.summary.setPlainText(entry.summary)
         for blocker in blockers:
             blocker.unblock()
@@ -159,6 +150,7 @@ class _Metadata(QWidget):
 
 class ReviewView(QWidget):
     back_requested = Signal()
+    attempts_requested = Signal(str)  # what the model was told and answered
 
     def __init__(
         self,
@@ -182,8 +174,12 @@ class ReviewView(QWidget):
         self._position.setProperty("role", "heading")
         self._name = QLabel()
         self._name.setProperty("role", "muted")
-        self._attempt = QLabel()
-        self._attempt.setProperty("role", "muted")
+        self._attempt = QToolButton()
+        self._attempt.setAutoRaise(True)
+        self._attempt.setIcon(theme.icon("text-box-search-outline"))
+        self._attempt.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self._attempt.setToolTip("Ответ модели: что ей сказали, что она ответила")
+        self._attempt.clicked.connect(self._attempts_clicked)
         top = QHBoxLayout()
         top.setContentsMargins(10, 8, 14, 8)
         top.addWidget(back)
@@ -314,6 +310,7 @@ class ReviewView(QWidget):
             shortcut.activated.connect(slot)
 
         model.opened.connect(self._opened)
+        model.counted.connect(self._show_position)
         model.edited.connect(self._edited)
         model.proposed.connect(self._proposed)
         model.redigitize_failed.connect(self._redigitize_failed)
@@ -339,17 +336,14 @@ class ReviewView(QWidget):
         self._stack.setCurrentIndex(1 if entry else 0)
         if entry is None:
             return
-        self._position.setText(
-            f"Проверка {self.model.position} из {self.model.count}"
-            if self.model.drafts
-            else "Правка записи"
-        )
+        self._show_position()
         self.accept_button.setText(
             "✓ Принять  Ctrl+↵" if self.model.drafts else "✓ Сохранить  Ctrl+↵"
         )
         self._save.setVisible(self.model.drafts)
         attempt = self.model.attempt()
         self._attempt.setText(_attempt_text(attempt) if attempt else "")
+        self._attempt.setVisible(attempt is not None)
         self.pages.set_pages(
             [self._journal.journal.page_path(entry.id, i) for i in entry.images]
         )
@@ -361,6 +355,17 @@ class ReviewView(QWidget):
         self.editor.setFocus()
         if self.editor.doubt_count():
             self.editor.next_doubt()
+
+    def _attempts_clicked(self) -> None:
+        if self.model.entry is not None:
+            self.attempts_requested.emit(self.model.entry.id)
+
+    def _show_position(self) -> None:
+        self._position.setText(
+            f"Проверка {self.model.position} из {self.model.count}"
+            if self.model.drafts
+            else "Правка записи"
+        )
 
     def _edited(self) -> None:
         entry = self.model.entry

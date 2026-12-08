@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
+from thzlab_core.domain.attachment import Attachment
 from thzlab_core.domain.digitized import Attempt, DigitizeContext, Digitization
 from thzlab_core.domain.entry import Entry, EntrySummary, Version
 from thzlab_core.domain.grouping import InboxItem
@@ -55,6 +56,12 @@ class EntryStore(Protocol):
 
     def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
         """Move photos into the entry's `pages/`; their names relative to its folder."""
+
+    def copy_pages(
+        self, source_id: str, images: Sequence[str], entry_id: str
+    ) -> tuple[str, ...]:
+        """Copy pages of one entry (`images` as in `Entry.images`) into another's
+        `pages/`; their names relative to its folder."""
 
     def page_files(self) -> list[Path]:
         """Every original page of every entry."""
@@ -122,11 +129,18 @@ class SearchIndex(Protocol):
     def tables(self, query: Query) -> list[TableRef]:
         ...
 
-    def pages(self, notebook: str) -> dict[int, tuple[str, ...]]:
-        """Pages of a notebook entries have, and the entries' ids."""
-
     def close(self) -> None:
         ...
+
+
+class Attachments(Protocol):
+    """Folders and files of this computer attached to entries."""
+
+    def spell(self, path: Path) -> str:
+        """How an entry keeps where `path` is."""
+
+    def describe(self, text: str) -> Attachment:
+        """What is now where an entry says (`text` as `spell` gave it)."""
 
 
 class Images(Protocol):

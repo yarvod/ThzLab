@@ -2,24 +2,33 @@
 reviewed beside them, accepted, found; the sidebar, the tables, the settings."""
 
 import csv
+import shutil
+from dataclasses import replace
 from datetime import datetime
 
 import pytest
+from PIL import Image
 from conftest import wait_until
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtPdf import QPdfDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog, QMessageBox
+from thzlab_core.adapters.config import program_log_file
+from thzlab_core.application.providers import CODEX_COMMAND
+from thzlab_core.application.providers import Kind as ProviderKind
 from thzlab_core.compose import open_providers
 from thzlab_core.domain.aggregate import to_csv
+from thzlab_core.domain.attachment import Kind
 from thzlab_core.domain.entry import Status
-from thzlab_gui import settings
+from thzlab_gui import programs, settings
 from thzlab_gui.app import Application, chosen_journal, parse_args
 from thzlab_gui.main_window import MainWindow
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
 from thzlab_gui.screens import Screen
+from thzlab_gui.views.entry_view import REPORTS_TAB
 from thzlab_gui.widgets.html_view import TextView
 
 
@@ -28,12 +37,13 @@ class NoNetwork:
         raise AssertionError(f"the tests asked the network for {url}")
 
 
-def opened(journal) -> MainWindow:
+def opened(journal, log_file=None) -> MainWindow:
     made = MainWindow(
         JournalModel(journal),
         ProvidersModel(open_providers()),
         UpdateCheck(http=NoNetwork()),
         html_view=TextView,
+        log_file=log_file,
     )
     made.show()
     made.activateWindow()  # shortcuts of a view answer only in the active window
@@ -112,15 +122,16 @@ def test_photos_to_a_reviewed_entry_found_by_search(window, journal, photo):
 
 
 def test_sidebar_items_add_and_take_away_filters(window, journal, photo):
+    journal.update_info(replace(journal.info, model_tags=True))
     digitized(window, photo, count=1)
 
     window.sidebar.open_place("tag:sis")
     assert window.search.text == "#sis"
     assert window.screen is Screen.ENTRIES
-    window.sidebar.open_place("device:sr830")
-    assert window.search.text == "#sis @sr830"
+    window.sidebar.open_place("tag:iv")
+    assert window.search.text == "#sis #iv"
     window.sidebar.open_place("tag:sis")
-    assert window.search.text == "@sr830"
+    assert window.search.text == "#iv"
     window.sidebar.open_place("all")
     assert window.search.text == ""
 
@@ -204,13 +215,201 @@ def test_settings_keep_servers_and_the_journal(window, journal, monkeypatch):
     assert provider.has_key and window.providers.default().name == "openai"
 
     tab = dialog.journal_tab
-    tab._add_row("Журнал 3", 200)
+    tab._add_row("Журнал 3")
     tab.instructions.setPlainText("Vb — напряжение смещения")
+    dialog.tags_tab.model_tags.setChecked(True)
     dialog.accept()
 
     assert journal.info.notebooks[-1].name == "Журнал 3"
     assert journal.info.instructions == "Vb — напряжение смещения"
-    assert window.navigation.notebooks[-1].pages == 200
+    assert journal.info.model_tags
+    assert window.navigation.notebooks[-1] == "Журнал 3"
+
+
+def test_codex_set_up_in_settings_needs_no_key(window):
+    dialog = window.open_settings()
+    models = dialog.models
+    models.name.setText("openai")
+    models.base_url.setText("https://api.openai.com/v1")
+    models.model.setText("gpt-4.1")
+    models._save()
+
+    models._new()
+    models.kind.setCurrentIndex(models.kind.findData(ProviderKind.CODEX))
+    assert not models.form.isRowVisible(models.base_url)
+    assert not models.form.isRowVisible(models.key)
+    assert models.form.isRowVisible(models.command)
+    assert "codex login" in models.hint.text()
+    models.name.setText("codex")
+    models._save()
+
+    openai, codex = window.providers.all()
+    assert (codex.kind, codex.command, codex.model) == (
+        ProviderKind.CODEX,
+        CODEX_COMMAND,
+        "",
+    )
+    assert not codex.has_key
+    assert models.list.item(1).text() == f"codex — своя модель @ {CODEX_COMMAND}"
+    assert models.list.item(0).text().endswith("· без ключа")
+    models.list.setCurrentRow(0)  # the API's fields again
+    assert models.chosen_kind is ProviderKind.API
+    assert models.form.isRowVisible(models.base_url)
+    assert not models.form.isRowVisible(models.command)
+    dialog.reject()
+
+
+def test_tags_made_renamed_and_deleted_in_settings(window, journal, monkeypatch):
+    entry = window.journal.new_entry("IV", "x")
+    window.journal.save(replace(journal.entry(entry.id), tags=("iv",)))
+    dialog = window.open_settings()
+    tags = dialog.tags_tab
+    monkeypatch.setattr(
+        "thzlab_gui.views.settings_dialog.QInputDialog.getText",
+        lambda *a, **k: ("Cryo", True),
+    )
+    tags._add()
+    assert [tags.list.item(i).text() for i in range(tags.list.count())] == [
+        "#iv    1 зап.",
+        "#cryo",
+    ]
+    assert window.navigation.tags_of_journal == ["iv", "cryo"]
+
+    tags.list.setCurrentRow(0)
+    monkeypatch.setattr(
+        "thzlab_gui.views.settings_dialog.QInputDialog.getText",
+        lambda *a, **k: ("sis", True),
+    )
+    tags._rename()
+    assert journal.entry(entry.id).tags == ("sis",)
+    assert window.entry_view.entry is None or window.entry_view.entry.tags == ("sis",)
+
+    tags.list.setCurrentRow(0)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    tags._delete()
+    assert journal.entry(entry.id).tags == ()
+    assert window.navigation.tags == ()
+    dialog.reject()
+
+
+def test_the_log_tells_what_the_model_was_sent_and_answered(app, journal, photo):
+    log_file = program_log_file()
+    window = opened(journal, log_file)
+    try:
+        digitized(window, photo)
+        dialog = window.show_log()
+        shown = dialog.text.toPlainText()
+        assert "goes to the model" in shown  # the queue
+        assert '"title":"IV-кривые смесителя №4"' in shown  # the answer as it came
+        dialog.model_only.setChecked(True)
+        assert "goes to the model" not in dialog.text.toPlainText()
+        assert "IV-кривые" in dialog.text.toPlainText()
+        dialog.reject()
+    finally:
+        closed(window)
+    assert "IV-кривые смесителя №4" in log_file.read_text(encoding="utf-8")
+    again = opened(journal, log_file)  # the last lines come back with the window
+    try:
+        assert any("IV-кривые" in line for line in again.log.lines)
+    finally:
+        closed(again)
+
+
+def test_the_models_answers_open_from_the_entry_and_the_review(window, photo):
+    digitized(window, photo)
+    window.sidebar.open_place("review")
+    draft = window.review_view.model.entry
+    assert window.review_view._attempt.isVisible()
+    shown = []
+    window.review_view.attempts_requested.connect(shown.append)
+    window.review_view._attempt.click()
+    assert shown == [draft.id]
+
+    dialog = window.show_attempts(draft.id)
+    assert dialog.list.count() == 1
+    assert "IV-кривые смесителя №4" in dialog.raw.toPlainText()
+    assert '"notebook_pages"' in dialog.read.toPlainText()
+    assert "[photo 1: JPEG" in dialog.prompt.toPlainText()
+    assert (
+        "Split them into entries: one per date written." in dialog.prompt.toPlainText()
+    )
+    dialog.reject()
+
+
+def pdf(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (120, 80), "white").save(path, "PDF")
+    return path
+
+
+def test_a_measurement_folder_and_reports_attached_to_an_entry(
+    window, tmp_path, monkeypatch
+):
+    folder = (tmp_path / "measurements" / "IV_4K").resolve()
+    folder.mkdir(parents=True)
+    (folder / "data.csv").write_text("v,i\n0,0\n")
+    pdf(folder / "report.pdf")
+    pdf(folder / "plots" / "iv.pdf")
+    summary = pdf(tmp_path.resolve() / "summary.pdf")
+    entry = window.journal.new_entry("IV", "## IV")
+    window.entry_list.select(entry.id)
+    view, bar = window.entry_view, window.entry_view.attachments
+    assert view.entry.id == entry.id
+    assert not view.tabs.isTabVisible(REPORTS_TAB)
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(folder))
+    bar.attach_folder()
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileNames", lambda *a: ([str(summary)], "")
+    )
+    bar.attach_files()
+
+    assert [a.name for a in bar.attachments] == ["IV_4K", "summary.pdf"]
+    assert view.tabs.isTabVisible(REPORTS_TAB)
+    assert view.tabs.tabText(REPORTS_TAB) == "Отчёты (3)"
+    assert [r.label for r in view.reports.reports] == [
+        "IV_4K / report.pdf",
+        "IV_4K / plots/iv.pdf",
+        "summary.pdf",
+    ]
+    opened = []
+    monkeypatch.setattr(programs, "open_in_system", opened.append)
+    measured, report = bar.attachments
+    bar.open(measured)  # the folder in the file manager
+    assert opened == [folder]
+    bar.open(report)  # a report in the window
+    assert view.tabs.currentIndex() == REPORTS_TAB
+    assert view.reports.current.path == summary
+    assert view.reports.document.status() is QPdfDocument.Status.Ready
+    assert view.reports.document.pageCount() == 1
+
+    started = []
+    monkeypatch.setattr(
+        programs, "start", lambda command: started.append(command) or True
+    )
+    monkeypatch.setattr(programs, "code_command", lambda: "code")
+    bar.open_in_editor(measured)
+    assert started == [["code", str(folder)]]
+    # Without VS Code a person picks a program once
+    monkeypatch.setattr(programs, "code_command", lambda: None)
+    editor = tmp_path / "editor"
+    editor.write_text("")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a: (str(editor), ""))
+    bar.open_in_editor(measured)
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileName", lambda *a: pytest.fail("asked again")
+    )
+    bar.open_in_editor(measured)
+    assert started[1:] == [[str(editor), str(folder)]] * 2
+
+    bar.detach(report)
+    assert [a.name for a in bar.attachments] == ["IV_4K"]
+    assert summary.is_file()  # off the entry, not deleted
+    assert view.tabs.tabText(REPORTS_TAB) == "Отчёты (2)"
+    shutil.rmtree(folder)  # moved away: the entry still tells where it was
+    view.refresh()
+    assert [a.kind for a in bar.attachments] == [Kind.MISSING]
+    assert not view.tabs.isTabVisible(REPORTS_TAB)
 
 
 def test_deleting_an_entry_asks_and_moves_it_to_the_trash(window, journal, monkeypatch):

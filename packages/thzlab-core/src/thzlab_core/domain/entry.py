@@ -32,8 +32,7 @@ class Entry:
     notebook: str = ""
     pages: tuple[int, ...] = ()  # page numbers of the paper notebook
     tags: tuple[str, ...] = ()
-    devices: tuple[str, ...] = ()
-    links: tuple[str, ...] = ()
+    attachments: tuple[str, ...] = ()  # folders and files, as `Attachments` spells them
     images: tuple[str, ...] = ()  # the original pages, relative to the entry's folder
     summary: str = ""
     body: str = ""
@@ -69,7 +68,6 @@ class EntrySummary:
     notebook: str
     pages: tuple[int, ...]
     tags: tuple[str, ...]
-    devices: tuple[str, ...]
     summary: str
     first_line: str
     image: str | None  # the first original page, relative to the entry's folder
@@ -93,7 +91,6 @@ def summarize(entry: Entry) -> EntrySummary:
         notebook=entry.notebook,
         pages=entry.pages,
         tags=entry.tags,
-        devices=entry.devices,
         summary=entry.summary,
         first_line=markdown.first_line(entry.body),
         image=entry.images[0] if entry.images else None,
@@ -115,8 +112,8 @@ _SPACES = re.compile(r"\s+")
 
 
 def normalize_label(text: str) -> str:
-    """A tag or a device as the journal spells it: `#SIS Mixer` → `sis-mixer`."""
-    return _SPACES.sub("-", text.strip().lstrip("#@").strip()).lower()
+    """A tag as the journal spells it: `#SIS Mixer` → `sis-mixer`."""
+    return _SPACES.sub("-", text.strip().lstrip("#").strip()).lower()
 
 
 def merge_labels(

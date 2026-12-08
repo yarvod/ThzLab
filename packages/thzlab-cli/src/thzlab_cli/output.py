@@ -11,6 +11,9 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 
+from thzlab_core.application.providers import Kind as ProviderKind
+from thzlab_core.application.providers import Provider
+from thzlab_core.domain.attachment import Attachment, Kind
 from thzlab_core.domain.entry import Entry, EntrySummary
 from thzlab_core.domain.grouping import InboxItem
 from thzlab_core.domain.query import Hit, TableRef
@@ -24,8 +27,8 @@ def to_json(value) -> str:
 
 
 def entry_line(entry: EntrySummary) -> str:
-    """`2026-12-08  2026-12-08-7f3a9c  draft     IV-кривые  #sis @sr830  table diagram doubts:1`"""
-    marks = [f"#{t}" for t in entry.tags] + [f"@{d}" for d in entry.devices]
+    """`2026-12-08  2026-12-08-7f3a9c  draft     IV-кривые  #sis #iv  table diagram doubts:1`"""
+    marks = [f"#{t}" for t in entry.tags]
     holds = []
     if entry.tables:
         holds.append("table" if entry.tables == 1 else f"tables:{entry.tables}")
@@ -58,7 +61,36 @@ def highlighted(text: str, marks: tuple[tuple[int, int], ...], color: bool) -> s
     return "".join(out) + text[last:]
 
 
-def entry_text(entry: Entry, photos: list[Path]) -> str:
+# How a provider signs in, as its line tells
+SIGNS_IN = {
+    ProviderKind.API: lambda p: "key" if p.has_key else "no key",
+    ProviderKind.CODEX: lambda p: "codex login",
+}
+
+
+def provider_line(provider: Provider, default: Provider | None) -> str:
+    """`* openai  gpt-4.1  https://api.openai.com/v1  (key)`: * marks the default."""
+    mark = "*" if default and provider.name == default.name else " "
+    model = provider.model or "(its own model)"
+    signs_in = SIGNS_IN[provider.kind](provider)
+    return f"{mark} {provider.name}  {model}  {provider.where}  ({signs_in})"
+
+
+def attachment_line(attachment: Attachment) -> str:
+    """`data/2026-12-08  folder, 2 report(s)`: as the entry keeps it, and what is there."""
+    what = {
+        Kind.FOLDER: "folder",
+        Kind.FILE: "file",
+        Kind.MISSING: "not found",
+    }[attachment.kind]
+    if attachment.kind is Kind.FOLDER and attachment.reports:
+        what += f", {len(attachment.reports)} report(s)"
+    return f"{attachment.text}  {what}"
+
+
+def entry_text(
+    entry: Entry, photos: list[Path], attachments: list[Attachment] = ()
+) -> str:
     rows = [
         ("id", entry.id),
         ("date", entry.date.isoformat() if entry.date else ""),
@@ -66,8 +98,8 @@ def entry_text(entry: Entry, photos: list[Path]) -> str:
         ("notebook", entry.notebook),
         ("pages", ", ".join(str(p) for p in entry.pages)),
         ("tags", " ".join(f"#{t}" for t in entry.tags)),
-        ("devices", " ".join(f"@{d}" for d in entry.devices)),
         ("photos", " ".join(str(photo) for photo in photos)),
+        ("attached", "\n          ".join(attachment_line(a) for a in attachments)),
         ("summary", entry.summary),
     ]
     head = [entry.title or "(untitled)"] + [f"{k:<9} {v}" for k, v in rows if v]

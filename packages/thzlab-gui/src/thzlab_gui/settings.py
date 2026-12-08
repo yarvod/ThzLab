@@ -13,6 +13,7 @@ CHECK_UPDATES = "updates/check_at_start"
 PRERELEASES = "updates/prereleases"
 GEOMETRY = "window/geometry"
 SPLITTERS = "window/splitters"
+EDITOR = "programs/editor"  # the program chosen to open folders for want of VS Code
 
 RECENT_COUNT = 8
 
@@ -50,6 +51,19 @@ def remember_journal(path: Path) -> None:
     store = settings()
     store.setValue(LAST_JOURNAL, str(path))
     store.setValue(RECENT_JOURNALS, [str(p) for p in [path, *kept][:RECENT_COUNT]])
+
+
+def editor_program() -> str | None:
+    """The program a person chose for want of VS Code, while it is there."""
+    value = settings().value(EDITOR, "")
+    return value if value and Path(value).exists() else None
+
+
+def set_editor_program(program: str | None) -> None:
+    if program:
+        settings().setValue(EDITOR, program)
+    else:
+        settings().remove(EDITOR)
 
 
 def splitter_state(name: str):

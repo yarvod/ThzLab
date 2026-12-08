@@ -16,8 +16,7 @@ from thzlab_gui.widgets.markdown_editor import MarkdownEditor
 
 def _labels(entry: Entry) -> str:
     tags = " ".join(f"#{t}" for t in entry.tags)
-    devices = " ".join(f"@{d}" for d in entry.devices)
-    return "  ".join(p for p in (entry.title, tags, devices) if p)
+    return "  ".join(p for p in (entry.title, tags) if p)
 
 
 class ProposalDialog(QDialog):

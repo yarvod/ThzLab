@@ -1,9 +1,7 @@
-"""What the sidebar counts: photos in the inbox, drafts to review, the notebooks' pages,
-and the tags and devices of the entries the current search finds."""
+"""What the sidebar counts: photos in the inbox, drafts to review, and the tags of the
+entries the current search finds."""
 
 from __future__ import annotations
-
-from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 from thzlab_core.domain.info import SavedSearch
@@ -14,15 +12,8 @@ from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.review import DRAFTS
 from thzlab_gui.models.search import SearchModel
 
-# Labels the sidebar lists, the most used first
+# Tags the sidebar lists, the most used first
 LABELS_SHOWN = 30
-
-
-@dataclass(frozen=True)
-class NotebookCount:
-    name: str
-    covered: int  # pages entries have
-    pages: int  # pages the notebook has (or the highest seen)
 
 
 class NavigationModel(QObject):
@@ -41,7 +32,6 @@ class NavigationModel(QObject):
         self._inbox = inbox
         self.drafts = 0
         self.total = 0
-        self.notebooks: list[NotebookCount] = []
         for signal in (
             journal.entries_changed,
             journal.info_changed,
@@ -64,8 +54,15 @@ class NavigationModel(QObject):
         return self.facets.tags[:LABELS_SHOWN]
 
     @property
-    def devices(self) -> tuple[Facet, ...]:
-        return self.facets.devices[:LABELS_SHOWN]
+    def notebooks(self) -> list[str]:
+        """The journal's notebooks, then others its entries name."""
+        names = [n.name for n in self._journal.info.notebooks]
+        return names + [f.value for f in self.labels.notebooks if f.value not in names]
+
+    @property
+    def tags_of_journal(self) -> list[str]:
+        """Every tag of the journal, those made by hand too: what tags complete to."""
+        return [f.value for f in self._journal.journal.tags()]
 
     def active(self, token: str) -> bool:
         return self._search.has(token)
@@ -76,10 +73,4 @@ class NavigationModel(QObject):
         self.total = journal.count()
         self.facets: Facets = journal.facets(self._search.query())  # what it finds
         self.labels: Facets = journal.facets()  # the whole journal's, for completion
-        names = [n.name for n in journal.info.notebooks]
-        names += [f.value for f in self.labels.notebooks if f.value not in names]
-        self.notebooks = []
-        for name in names:
-            pages = journal.notebook_pages(name)
-            self.notebooks.append(NotebookCount(name, len(pages.entries), pages.pages))
         self.changed.emit()

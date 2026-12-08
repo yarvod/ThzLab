@@ -2,9 +2,9 @@
 an editor, git — is told as signals, so every view follows.
 
 Writes of the window go through here and tell what they changed. Changes made elsewhere
-come by the folders' watcher (entries added or removed, photos in the inbox, the phone's
-folder) and, for edits inside an entry, by `looked_at` when the window becomes active:
-watching every entry.md would take a file handle each.
+come by the folders' watcher (entries added or removed, photos in the inbox) and, for
+edits inside an entry, by `looked_at` when the window becomes active: watching every
+entry.md would take a file handle each.
 """
 
 from __future__ import annotations
@@ -31,7 +31,8 @@ class JournalModel(QObject):
         self.broken: tuple = ()
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(self._folder_changed)
-        self._watch()
+        folders = [self.root / ENTRIES, self.root / INBOX]
+        self._watcher.addPaths([str(f) for f in folders if f.is_dir()])
 
     @property
     def root(self) -> Path:
@@ -50,20 +51,18 @@ class JournalModel(QObject):
             self.entries_changed.emit(changes)
         return changes
 
-    def import_watched(self) -> list[InboxItem]:
-        added = self.journal.import_watched()
-        if added:
-            self.inbox_changed.emit()
-        return added
-
     def looked_at(self) -> None:
         """The window became active: catch up with edits made meanwhile."""
         self.sync()
-        self.import_watched()
 
     def touched(self, *entry_ids: str) -> None:
         """Entries a worker of this window wrote."""
         self.entries_changed.emit(Changes(changed=tuple(entry_ids)))
+
+    def made(self, *entry_ids: str) -> None:
+        """Entries a worker of this window made (more entries found on the photos)."""
+        if entry_ids:
+            self.entries_changed.emit(Changes(added=tuple(entry_ids)))
 
     # Writes of the window
 
@@ -104,8 +103,34 @@ class JournalModel(QObject):
 
     def update_info(self, info: JournalInfo) -> None:
         self.journal.update_info(info)
-        self._watch()
         self.info_changed.emit()
+
+    def add_tag(self, name: str) -> str:
+        tag = self.journal.add_tag(name)
+        self.info_changed.emit()
+        return tag
+
+    def rename_tag(self, old: str, new: str) -> None:
+        changed = self.journal.rename_tag(old, new)
+        self.info_changed.emit()
+        if changed:
+            self.entries_changed.emit(Changes(changed=changed))
+
+    def delete_tag(self, name: str) -> None:
+        changed = self.journal.delete_tag(name)
+        self.info_changed.emit()
+        if changed:
+            self.entries_changed.emit(Changes(changed=changed))
+
+    def attach(self, entry_id: str, paths: Iterable[Path]) -> Entry:
+        entry = self.journal.attach(entry_id, paths)
+        self.entries_changed.emit(Changes(changed=(entry_id,)))
+        return entry
+
+    def detach(self, entry_id: str, text: str) -> Entry:
+        entry = self.journal.detach(entry_id, text)
+        self.entries_changed.emit(Changes(changed=(entry_id,)))
+        return entry
 
     def save_search(self, name: str, query: str) -> None:
         self.journal.save_search(name, query)
@@ -120,22 +145,9 @@ class JournalModel(QObject):
 
     # Inside
 
-    def _watch(self) -> None:
-        folders = [self.root / ENTRIES, self.root / INBOX]
-        if self.info.inbox_watch is not None:
-            folders.append(self.info.inbox_watch)
-        wanted = {str(f) for f in folders if f.is_dir()}
-        watched = set(self._watcher.directories())
-        if watched - wanted:
-            self._watcher.removePaths(sorted(watched - wanted))
-        if wanted - watched:
-            self._watcher.addPaths(sorted(wanted - watched))
-
     def _folder_changed(self, path: str) -> None:
         folder = Path(path)
         if folder == self.root / ENTRIES:
             self.sync()
         elif folder == self.root / INBOX:
             self.inbox_changed.emit()
-        else:
-            self.import_watched()

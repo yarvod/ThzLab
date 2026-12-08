@@ -19,7 +19,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, Slot
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
-from thzlab_core.adapters.config import JOURNAL_FILE
+from thzlab_core.adapters.config import JOURNAL_FILE, program_log_file
 from thzlab_core.application.errors import JournalError
 from thzlab_core.compose import find_journal, init_journal, open_journal, open_providers
 
@@ -109,7 +109,13 @@ class Application(QObject):
 
     def _show_journal(self, journal: JournalModel) -> None:
         settings.remember_journal(journal.root)
-        window = MainWindow(journal, self._providers, UpdateCheck(), self._html_view)
+        window = MainWindow(
+            journal,
+            self._providers,
+            UpdateCheck(),
+            self._html_view,
+            log_file=program_log_file(),
+        )
         window.open_requested.connect(self.open)
         window.create_requested.connect(self.create)
         self._replace(window)

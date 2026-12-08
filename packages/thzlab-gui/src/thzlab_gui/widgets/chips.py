@@ -1,4 +1,4 @@
-"""Chips: tags and devices shown as small rounded buttons, clicked to search by them,
+"""Chips: tags shown as small rounded buttons, clicked to search by them,
 and a field that takes them with completion from the journal's own words."""
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ class ChipRow(QWidget):
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)
 
     def show_chips(self, chips: Sequence[tuple[str, str, str]]) -> None:
-        """(text, token, kind) each; kind names its look: `true` (a tag), `device`."""
+        """(text, token, kind) each; kind names its look: `true` (a tag)."""
         self._layout.clear()
         for text, token, kind in chips:
             button = QPushButton(text)

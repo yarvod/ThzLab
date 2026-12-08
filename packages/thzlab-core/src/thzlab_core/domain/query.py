@@ -5,7 +5,6 @@
 | `смеситель iv`                            | words; the last one as a prefix        |
 | `"щель 2.8"`                              | a phrase                               |
 | `#sis`, `tag:sis`                         | a tag                                  |
-| `@sr830`, `device:sr830`                  | a device                               |
 | `notebook:"Журнал 3"`                     | a notebook                             |
 | `date:2026-11`, `from:2026-11-01`, `to:…` | dates written on the page (day, month, year) |
 | `has:table`, `has:diagram`, `has:doubt`   | what the entry holds                   |
@@ -40,7 +39,6 @@ class Query:
     phrases: tuple[str, ...] = ()
     prefix: bool = False  # the last word is still being typed
     tags: tuple[str, ...] = ()
-    devices: tuple[str, ...] = ()
     notebook: str | None = None
     date_from: date | None = None
     date_to: date | None = None
@@ -71,11 +69,10 @@ class Facet:
 
 @dataclass(frozen=True)
 class Facets:
-    """How the entries a query finds spread over tags, devices, notebooks and time."""
+    """How the entries a query finds spread over tags, notebooks and time."""
 
     total: int
     tags: tuple[Facet, ...]
-    devices: tuple[Facet, ...]
     notebooks: tuple[Facet, ...]
     statuses: tuple[Facet, ...]
     months: tuple[Facet, ...]  # `2026-11`
@@ -93,8 +90,8 @@ class TableRef:
     table: Table
 
 
-_TOKEN = re.compile(r'([\w#@]+:"[^"]*"?|"[^"]*"?|\S+)')
-_KEYS = {"tag", "device", "notebook", "date", "from", "to", "has", "status", "page"}
+_TOKEN = re.compile(r'([\w#]+:"[^"]*"?|"[^"]*"?|\S+)')
+_KEYS = {"tag", "notebook", "date", "from", "to", "has", "status", "page"}
 
 
 @dataclass
@@ -102,7 +99,6 @@ class _Found:
     """The filters of a query as they are read, token by token."""
 
     tags: list[str] = field(default_factory=list)
-    devices: list[str] = field(default_factory=list)
     notebook: str | None = None
     date_from: date | None = None
     date_to: date | None = None
@@ -125,9 +121,6 @@ def parse(text: str) -> Query:
         if token.startswith("#") and len(token) > 1:
             found.tags.append(normalize_label(token))
             continue
-        if token.startswith("@") and len(token) > 1:
-            found.devices.append(normalize_label(token))
-            continue
         key, sep, value = token.partition(":")
         if not sep or key.lower() not in _KEYS:
             words.append(token)
@@ -141,7 +134,6 @@ def parse(text: str) -> Query:
         phrases=tuple(phrases),
         prefix=bool(words) and words[-1] == _last_token(text),
         tags=tuple(dict.fromkeys(found.tags)),
-        devices=tuple(dict.fromkeys(found.devices)),
         notebook=found.notebook,
         date_from=found.date_from,
         date_to=found.date_to,
@@ -156,8 +148,6 @@ def token_for(kind: str, value: str) -> str:
     """The token that filters by one value: `tag` → `#sis`, `notebook` → `notebook:"Журнал 3"`."""
     if kind == "tag" and " " not in value:
         return f"#{value}"
-    if kind == "device" and " " not in value:
-        return f"@{value}"
     return f'{kind}:"{value}"' if " " in value else f"{kind}:{value}"
 
 
@@ -182,8 +172,6 @@ def _filter(key: str, value: str, found: _Found) -> str | None:
         return f"{key}: has no value"
     if key == "tag":
         found.tags.append(normalize_label(value))
-    elif key == "device":
-        found.devices.append(normalize_label(value))
     elif key == "notebook":
         found.notebook = value
     elif key in ("date", "from", "to"):

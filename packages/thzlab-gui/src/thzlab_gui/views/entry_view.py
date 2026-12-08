@@ -1,5 +1,6 @@
-"""One entry to read: its title, date, notebook pages, tags and devices (a click searches
-by them), then its text as a document, its original pages, or both side by side."""
+"""One entry to read: its title, date, notebook pages and tags (a click searches by
+them), what is attached to it, then its text as a document, its original pages, both
+side by side, or its reports."""
 
 from __future__ import annotations
 
@@ -29,11 +30,13 @@ from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.search import SearchModel
 from thzlab_gui.models.thumbnails import PAGE_SIZE, Thumbnails
 from thzlab_gui.render import mermaid_script, render
+from thzlab_gui.views.attachments_view import AttachmentsBar
 from thzlab_gui.views.cards import pages_text
+from thzlab_gui.views.report_view import ReportView, reports_of
 from thzlab_gui.widgets.chips import ChipRow
 from thzlab_gui.widgets.image_viewer import PageViewer
 
-TEXT_TAB, ORIGINAL_TAB, SIDE_TAB = 0, 1, 2
+TEXT_TAB, ORIGINAL_TAB, SIDE_TAB, REPORTS_TAB = 0, 1, 2, 3
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,7 @@ class EntryView(QWidget):
     retry_requested = Signal(str)
     redigitize_requested = Signal(str)
     delete_requested = Signal(str)
+    attempts_requested = Signal(str)  # what the model was told and answered
 
     def __init__(
         self,
@@ -102,6 +106,8 @@ class EntryView(QWidget):
         self._meta.setProperty("role", "muted")
         self._chips = ChipRow()
         self._chips.clicked.connect(self.token_clicked)
+        self.attachments = AttachmentsBar(journal)
+        self.attachments.report_requested.connect(self.show_report)
         edit = QToolButton()
         edit.setIcon(theme.icon("pencil-outline"))
         edit.setToolTip("Править (E)")
@@ -118,8 +124,12 @@ class EntryView(QWidget):
         self._banner.setWordWrap(True)
         self._banner_button = QPushButton()
         self._banner_button.clicked.connect(self._banner_clicked)
+        self._banner_answer = QPushButton("Ответ модели")
+        self._banner_answer.setToolTip("Что модели сказали и что она ответила")
+        self._banner_answer.clicked.connect(lambda: self._send(self.attempts_requested))
         banner_row = QHBoxLayout()
         banner_row.addWidget(self._banner, 1)
+        banner_row.addWidget(self._banner_answer)
         banner_row.addWidget(self._banner_button)
         self._banner_box = QWidget()
         self._banner_box.setLayout(banner_row)
@@ -135,6 +145,7 @@ class EntryView(QWidget):
         header.addLayout(top)
         header.addWidget(self._meta)
         header.addWidget(self._chips)
+        header.addWidget(self.attachments)
         header.addWidget(self._banner_box)
 
         self._text = html_view()
@@ -152,6 +163,8 @@ class EntryView(QWidget):
         self.tabs.addTab(self._text, "Текст")
         self.tabs.addTab(self._original, "Оригинал")
         self.tabs.addTab(side, "Рядом")
+        self.reports = ReportView()
+        self.tabs.addTab(self.reports, "Отчёты")
 
         page = QWidget()
         page.setProperty("surface", "base")
@@ -195,10 +208,14 @@ class EntryView(QWidget):
         if entry.doubts:
             parts.append(f"⚠ сомнений: {len(entry.doubts)}")
         self._meta.setText("  ·  ".join(parts))
-        chips = [(f"#{t}", f"#{t}", "true") for t in entry.tags]
-        chips += [(f"@{d}", f"@{d}", "device") for d in entry.devices]
-        self._chips.show_chips(chips)
+        self._chips.show_chips([(f"#{t}", f"#{t}", "true") for t in entry.tags])
         self._show_banner(entry)
+        attachments = self._journal.journal.attachments(entry)
+        self.attachments.show_attachments(entry.id, attachments)
+        reports = reports_of(attachments)
+        self.reports.show_reports(reports)
+        self.tabs.setTabText(REPORTS_TAB, f"Отчёты ({len(reports)})")
+        self.tabs.setTabVisible(REPORTS_TAB, bool(reports))
         pages = [self._journal.journal.page_path(entry.id, i) for i in entry.images]
         self._original.set_pages(pages)
         self._side_original.set_pages(pages)
@@ -206,6 +223,10 @@ class EntryView(QWidget):
 
     def refresh(self) -> None:
         self.show_entry(self.entry.id if self.entry else None)
+
+    def show_report(self, path) -> None:
+        self.reports.show_report(path)
+        self.tabs.setCurrentIndex(REPORTS_TAB)
 
     def toggle_original(self) -> None:
         self.tabs.setCurrentIndex(
@@ -233,6 +254,7 @@ class EntryView(QWidget):
         theme.repolish(self._banner)
         self._banner_button.setText(banner.action)
         self._banner_button.setVisible(bool(banner.action))
+        self._banner_answer.setVisible(entry.status is Status.FAILED and bool(attempts))
 
     def _banner_clicked(self) -> None:
         if self.entry is None:
@@ -261,6 +283,12 @@ class EntryView(QWidget):
                 theme.icon("refresh"),
                 "Распознать заново…",
                 lambda: self._send(self.redigitize_requested),
+            )
+        if self._journal.journal.attempts(entry_id):
+            menu.addAction(
+                theme.icon("text-box-search-outline"),
+                "Ответы модели…",
+                lambda: self._send(self.attempts_requested),
             )
         history = menu.addMenu(theme.icon("history"), "История версий")
         versions = self._journal.journal.history(entry_id)

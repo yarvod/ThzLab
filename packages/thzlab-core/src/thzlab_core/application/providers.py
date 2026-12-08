@@ -1,4 +1,6 @@
-"""Model servers: OpenAI-compatible APIs a person set up, and which one digitizes.
+"""Models a person set up to read pages, and which one digitizes: OpenAI-compatible
+APIs (an address, a model, a key) and Codex through its ACP adapter (the adapter's
+command; Codex signs in with the person's own account).
 
 They belong to the person, not to a journal: `providers.toml` in the program's settings,
 keys in the system's keyring.
@@ -6,6 +8,7 @@ keys in the system's keyring.
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Protocol
@@ -14,12 +17,27 @@ from thzlab_core.application.errors import ProviderError
 from thzlab_core.application.ports import Digitizer
 
 
+class Kind(enum.StrEnum):
+    API = "api"  # an OpenAI-compatible server: its address, model and key
+    CODEX = "codex"  # Codex through its ACP adapter, started by a command
+
+
+CODEX_COMMAND = "npx -y @agentclientprotocol/codex-acp"  # as npm gives it (Node.js)
+
+
 @dataclass(frozen=True)
 class Provider:
     name: str
-    base_url: str  # `https://api.openai.com/v1`: `/chat/completions` is added to it
-    model: str
+    base_url: str = ""  # `https://api.openai.com/v1`: `/chat/completions` is added
+    model: str = ""  # for Codex "" is the one Codex chooses
     has_key: bool = False
+    kind: Kind = Kind.API
+    command: str = ""  # how Codex's adapter starts
+
+    @property
+    def where(self) -> str:
+        """Where it is reached, for a person: the address, or the adapter's command."""
+        return self.command if self.kind is Kind.CODEX else self.base_url
 
 
 class ProviderStore(Protocol):
@@ -79,12 +97,21 @@ class Providers:
         model: str,
         key: str | None = None,
         make_default: bool = False,
+        kind: Kind = Kind.API,
+        command: str = "",
     ) -> Provider:
-        """Add a server, or change the one of this name; its key goes to the keyring."""
+        """Add a server, or change the one of this name; its key goes to the keyring.
+        Codex's adapter starts by `command`, by default as npm gives it."""
         if not name.strip():
             raise ProviderError("a model server needs a name")
         providers, default = self._store.load()
-        provider = Provider(name.strip(), base_url.strip().rstrip("/"), model.strip())
+        provider = Provider(
+            name.strip(),
+            base_url.strip().rstrip("/"),
+            model.strip(),
+            kind=kind,
+            command=(command.strip() or CODEX_COMMAND) if kind is Kind.CODEX else "",
+        )
         providers = [p for p in providers if p.name != provider.name] + [provider]
         if key:
             self._keys.set(provider.name, key)
