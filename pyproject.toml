@@ -21,6 +21,7 @@ dev = [
     "pytest>=8.2",
     "pytest-timeout>=2.3",
     "pytest-xdist>=3.8.0",
+    "websocket-client>=1.8", # check_viewer.py asks the viewer over Chromium's debugging port
 ]
 
 [tool.uv]

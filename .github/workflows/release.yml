@@ -61,6 +61,11 @@ jobs:
           Pop-Location
           if ($listed -ne 0) { throw "thzlab-cli list exited with $listed" }
 
+      # The trimmed build's viewer draws an entry: QtWebEngine, its table and its
+      # Mermaid diagram (on the runner's desktop: offscreen it loads no page)
+      - name: Viewer check
+        run: uv run python check_viewer.py dist\ThzLab
+
       - name: Archive
         run: Compress-Archive -Path dist\ThzLab -DestinationPath $env:ASSET
 

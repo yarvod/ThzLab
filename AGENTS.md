@@ -148,6 +148,14 @@ restructure, or stop and ask.
   CI run it; without it diagrams show as code).
 - `sh build.sh` / `build.bat` build the PyInstaller distribution into `dist/ThzLab/`:
   `ThzLab` (the window) and `thzlab-cli` (console) over one `_internal`, and `updater`.
+  `ThzLab.spec` keeps out what PyInstaller's PySide6 hooks bring and no window loads (QML
+  plugins and the Qt modules they link, Qt's translations, Chromium's locales but en-US
+  and ru, its devtools, the PDF and virtual-keyboard plugins); QtWebEngine's own libraries
+  stay.
+- `uv run python check_viewer.py [dist/ThzLab]` starts the window (from sources or a
+  build) on a journal of one entry and asks its viewer over Chromium's debugging port
+  whether the entry's table and Mermaid diagram are drawn (needs a display; the release
+  runs it on the build).
 - `uv run python release.py X.Y.Z` (or `X.Y.Z-beta.N`, a pre-release on GitHub and PyPI)
   stamps one version on the program (`thzlab_gui/version.py`, as the tag spells it) and on
   every package (PEP 440, exact pins between them), runs `uv lock`, commits, tags `vX.Y.Z` and
