@@ -18,7 +18,7 @@ from thzlab_core.domain.entry import Entry, EntrySummary, Status, summarize
 from thzlab_core.domain.markdown import Table, plain
 from thzlab_core.domain.query import Facet, Facets, Has, Hit, Query, TableRef
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2  # 2: stamps are text (adapters/files.py)
 _MARK_START = ""  # private-use characters around matched words of a snippet
 _MARK_END = ""
 _SNIPPET_TOKENS = 16
@@ -29,7 +29,7 @@ _SCHEMA = """
 CREATE TABLE entries(
     n INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
-    stamp INTEGER NOT NULL,
+    stamp TEXT NOT NULL,
     title TEXT NOT NULL,
     date TEXT,
     day TEXT NOT NULL,
@@ -73,10 +73,10 @@ class SqliteIndex:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._ensure_schema()
 
-    def stamps(self) -> dict[str, int]:
+    def stamps(self) -> dict[str, str]:
         return dict(self._db().execute("SELECT id, stamp FROM entries").fetchall())
 
-    def put(self, entry: Entry, stamp: int) -> None:
+    def put(self, entry: Entry, stamp: str) -> None:
         summary = summarize(entry)
         db = self._db()
         with db:

@@ -1,3 +1,4 @@
+import os
 import threading
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -122,6 +123,9 @@ def test_sync_sees_files_changed_elsewhere(journal):
     assert not journal.sync()
 
     file = journal.entry_file(first.id)
+    times = {
+        path: path.stat().st_mtime_ns for path in (file, journal.entry_file(second.id))
+    }
     file.write_text(
         file.read_text(encoding="utf-8").replace("Первая", "Изменённая"),
         encoding="utf-8",
@@ -129,6 +133,9 @@ def test_sync_sees_files_changed_elsewhere(journal):
     journal.entry_file(second.id).write_text(
         "---\ntitle: [unclosed\n---\n", encoding="utf-8"
     )
+    # Changed within one tick of the file system's clock, as Windows may keep it
+    for path, ns in times.items():
+        os.utime(path, ns=(ns, ns))
     changes = journal.sync()
     assert set(changes.changed) == {first.id, second.id}
     assert [b.entry_id for b in changes.broken] == [second.id]

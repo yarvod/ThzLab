@@ -62,11 +62,11 @@ class FileStore:
         self._root = root
         self._entries = root / ENTRIES
 
-    def stamps(self) -> dict[str, int]:
+    def stamps(self) -> dict[str, str]:
         if not self._entries.is_dir():
             return {}
         return {
-            folder.name: (folder / ENTRY_FILE).stat().st_mtime_ns
+            folder.name: _stamp(folder / ENTRY_FILE)
             for folder in self._entries.iterdir()
             if (folder / ENTRY_FILE).is_file()
         }
@@ -83,14 +83,14 @@ class FileStore:
         modified = datetime.fromtimestamp(file.stat().st_mtime).astimezone()
         return parse_entry(entry_id, text, modified)
 
-    def write(self, entry: Entry, keep_history: bool) -> int:
+    def write(self, entry: Entry, keep_history: bool) -> str:
         file = self.entry_file(entry.id)
         if keep_history and file.exists():
             self._keep(file)
         write_atomic(file, render_entry(entry).encode("utf-8"))
         data = json.dumps(derived_data(entry), ensure_ascii=False, indent=2) + "\n"
         write_atomic(file.with_name(DATA_FILE), data.encode("utf-8"))
-        return file.stat().st_mtime_ns
+        return _stamp(file)
 
     def entry_dir(self, entry_id: str) -> Path:
         return self._entries / entry_id
@@ -192,6 +192,13 @@ class InboxFolder:
         target = unique(self._root / TRASH / INBOX / path.name)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(path, target)
+
+
+def _stamp(file: Path) -> str:
+    """What tells that a file changed: its time and its size. The time alone misses
+    a change within one tick of the file system's clock (Windows may keep it)."""
+    stat = file.stat()
+    return f"{stat.st_mtime_ns}:{stat.st_size}"
 
 
 def unique(path: Path) -> Path:

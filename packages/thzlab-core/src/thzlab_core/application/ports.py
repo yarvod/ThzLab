@@ -33,8 +33,9 @@ class ConfigStore(Protocol):
 class EntryStore(Protocol):
     """Entries as folders of files."""
 
-    def stamps(self) -> dict[str, int]:
-        """Every entry's id and the time its `entry.md` changed (ns)."""
+    def stamps(self) -> dict[str, str]:
+        """Every entry's id and the stamp of its `entry.md`: a stamp changes when the
+        file does."""
 
     def exists(self, entry_id: str) -> bool:
         ...
@@ -42,7 +43,7 @@ class EntryStore(Protocol):
     def read(self, entry_id: str) -> Entry:
         """Raises EntryNotFound, BrokenEntry."""
 
-    def write(self, entry: Entry, keep_history: bool) -> int:
+    def write(self, entry: Entry, keep_history: bool) -> str:
         """Write `entry.md` (the previous one into `.history/` when asked) and `data.json`;
         the new stamp."""
 
@@ -94,10 +95,10 @@ class InboxStore(Protocol):
 class SearchIndex(Protocol):
     """What makes entries quick to find; built again from the files at any time."""
 
-    def stamps(self) -> dict[str, int]:
+    def stamps(self) -> dict[str, str]:
         ...
 
-    def put(self, entry: Entry, stamp: int) -> None:
+    def put(self, entry: Entry, stamp: str) -> None:
         ...
 
     def remove(self, entry_id: str) -> None:
