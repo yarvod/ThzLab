@@ -1,6 +1,6 @@
 [project]
 name = "thzlab-cli"
-version = "0.0.1b2"
+version = "0.0.1b3"
 description = "ThzLab command line: the journal from a terminal and from scripts"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,7 +17,7 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "thzlab-core==0.0.1b2",
+    "thzlab-core==0.0.1b3",
 ]
 
 [project.urls]

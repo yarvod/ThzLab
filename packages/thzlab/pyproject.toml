@@ -1,6 +1,6 @@
 [project]
 name = "thzlab"
-version = "0.0.1b2"
+version = "0.0.1b3"
 description = "ThzLab: an electronic lab journal digitized from photographed pages (command, library, extras)"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,8 +17,8 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 dependencies = [
-    "thzlab-cli==0.0.1b2",
-    "thzlab-core==0.0.1b2",
+    "thzlab-cli==0.0.1b3",
+    "thzlab-core==0.0.1b3",
 ]
 
 # The command of thzlab-cli, declared here too: uv tool install links only the
@@ -33,8 +33,8 @@ Issues = "https://github.com/yarvod/ThzLab/issues"
 Releases = "https://github.com/yarvod/ThzLab/releases"
 
 [project.optional-dependencies]
-gui = ["thzlab-gui==0.0.1b2"]
-all = ["thzlab-gui==0.0.1b2"]
+gui = ["thzlab-gui==0.0.1b3"]
+all = ["thzlab-gui==0.0.1b3"]
 
 [tool.uv.sources]
 thzlab-cli = { workspace = true }
