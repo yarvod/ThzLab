@@ -29,6 +29,10 @@ GUI_ENTRY = "thzlab-gui"  # the window's console script, found by its entry poin
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # The journal is Unicode; Windows gives a pipe its ANSI code page (cp1252,
+    # no Cyrillic): the command writes UTF-8 wherever its output goes
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     args = _parser().parse_args(argv)
     try:
         return args.run(args)

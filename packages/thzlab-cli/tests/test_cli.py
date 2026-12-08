@@ -1,5 +1,8 @@
 import io
 import json
+import os
+import subprocess
+import sys
 
 from thzlab_cli import app
 from thzlab_cli.app import main
@@ -141,3 +144,16 @@ def test_gui_starts_the_window_by_its_entry_point(capsys, monkeypatch):
     monkeypatch.setattr(app, "entry_points", lambda group, name: [])
     code, _, err = run(capsys, "gui")
     assert code == 1 and "thzlab[gui]" in err
+
+
+def test_the_output_is_utf8_whatever_encoding_the_pipe_was_given(tmp_path):
+    # Windows gives a pipe its ANSI code page, cp1252, which has no Cyrillic
+    env = dict(os.environ, PYTHONIOENCODING="cp1252", THZLAB_CONFIG_DIR=str(tmp_path))
+    done = subprocess.run(
+        [sys.executable, "-m", "thzlab_cli.app", "init", "journal", "--name", "Журнал"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+    )
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    assert "Журнал" in done.stdout.decode("utf-8")

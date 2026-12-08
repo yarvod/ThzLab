@@ -87,13 +87,22 @@ def main() -> int:
         page = ROOT / "assets" / "thzlab.png"
         subprocess.run([cli, "init", str(journal)], env=env, check=True)
         subprocess.run(
-            [cli, "--simulate", "--journal", str(journal), "add", str(page), "--digitize"],
+            [
+                cli,
+                "--simulate",
+                "--journal",
+                str(journal),
+                "add",
+                str(page),
+                "--digitize",
+            ],
             env=env,
             check=True,
         )
         env["QTWEBENGINE_REMOTE_DEBUGGING"] = str(PORT)
         app = subprocess.Popen(
-            [window, "--journal", str(journal), "--quit-after", str(WAIT_S + 30)], env=env
+            [window, "--journal", str(journal), "--quit-after", str(WAIT_S + 30)],
+            env=env,
         )
         state = None
         deadline = time.monotonic() + WAIT_S
