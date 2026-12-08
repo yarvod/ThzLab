@@ -1,0 +1,157 @@
+"""What the journal needs from outside — files, the index, photos, the model, the clock —
+and adapters give it."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Protocol
+
+from thzlab_core.domain.digitized import Attempt, DigitizeContext, Digitization
+from thzlab_core.domain.entry import Entry, EntrySummary, Version
+from thzlab_core.domain.grouping import InboxItem
+from thzlab_core.domain.info import JournalInfo
+from thzlab_core.domain.query import Facets, Hit, Query, TableRef
+
+
+class Clock(Protocol):
+    def now(self) -> datetime:
+        """The time now, aware of the local time zone, to the second."""
+
+
+class ConfigStore(Protocol):
+    """The journal's `thzlab.toml`."""
+
+    def load(self) -> JournalInfo:
+        ...
+
+    def save(self, info: JournalInfo) -> None:
+        ...
+
+
+class EntryStore(Protocol):
+    """Entries as folders of files."""
+
+    def stamps(self) -> dict[str, int]:
+        """Every entry's id and the time its `entry.md` changed (ns)."""
+
+    def exists(self, entry_id: str) -> bool:
+        ...
+
+    def read(self, entry_id: str) -> Entry:
+        """Raises EntryNotFound, BrokenEntry."""
+
+    def write(self, entry: Entry, keep_history: bool) -> int:
+        """Write `entry.md` (the previous one into `.history/` when asked) and `data.json`;
+        the new stamp."""
+
+    def entry_dir(self, entry_id: str) -> Path:
+        ...
+
+    def entry_file(self, entry_id: str) -> Path:
+        ...
+
+    def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        """Move photos into the entry's `pages/`; their names relative to its folder."""
+
+    def page_files(self) -> list[Path]:
+        """Every original page of every entry."""
+
+    def attempts(self, entry_id: str) -> list[Attempt]:
+        ...
+
+    def add_attempt(self, entry_id: str, attempt: Attempt) -> None:
+        ...
+
+    def versions(self, entry_id: str) -> list[Version]:
+        """Earlier versions, the newest first."""
+
+    def read_version(self, entry_id: str, name: str) -> Entry:
+        ...
+
+    def trash(self, entry_id: str) -> None:
+        ...
+
+
+class InboxStore(Protocol):
+    """Photos not yet in an entry."""
+
+    def files(self) -> list[Path]:
+        ...
+
+    def photos(self, paths: Iterable[Path]) -> list[Path]:
+        """The photos among `paths` and in the folders among them (a folder that is not
+        there has none)."""
+
+    def add(self, source: Path) -> Path:
+        """Copy a photo in; where it is now."""
+
+    def trash(self, path: Path) -> None:
+        ...
+
+
+class SearchIndex(Protocol):
+    """What makes entries quick to find; built again from the files at any time."""
+
+    def stamps(self) -> dict[str, int]:
+        ...
+
+    def put(self, entry: Entry, stamp: int) -> None:
+        ...
+
+    def remove(self, entry_id: str) -> None:
+        ...
+
+    def clear(self) -> None:
+        ...
+
+    def search(self, query: Query, limit: int, offset: int) -> list[Hit]:
+        ...
+
+    def summary(self, entry_id: str) -> EntrySummary | None:
+        ...
+
+    def count(self, query: Query) -> int:
+        ...
+
+    def facets(self, query: Query) -> Facets:
+        ...
+
+    def tables(self, query: Query) -> list[TableRef]:
+        ...
+
+    def pages(self, notebook: str) -> dict[int, tuple[str, ...]]:
+        """Pages of a notebook entries have, and the entries' ids."""
+
+    def close(self) -> None:
+        ...
+
+
+class Images(Protocol):
+    def describe(self, path: Path) -> InboxItem:
+        """Raises ImageError."""
+
+    def sha256(self, path: Path) -> str:
+        ...
+
+    def thumbnail(self, path: Path, size: int) -> Path:
+        """A JPEG no larger than `size` on its long side, turned as the photo was held."""
+
+    def for_model(self, path: Path) -> bytes:
+        """The photo as the model gets it: a JPEG, turned, not too large. Raises ImageError."""
+
+
+class Digitizer(Protocol):
+    """A vision model that reads pages."""
+
+    model: str
+    server: str
+
+    def digitize(
+        self, pages: Sequence[bytes], context: DigitizeContext
+    ) -> Digitization:
+        """Raises DigitizeError saying what failed."""
+
+    def check(self) -> str:
+        """Ask the model a tiny question with a picture; its answer. Raises DigitizeError."""

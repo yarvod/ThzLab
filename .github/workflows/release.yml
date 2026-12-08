@@ -1,0 +1,138 @@
+name: Build and release
+
+# Push a tag vX.Y.Z (release.py does it) to publish a Windows x64 build that
+# the application finds in Help -> Check for updates, and the packages on PyPI
+# (thzlab and thzlab-*, one version: X.Y.Z-beta.N is the pre-release X.Y.ZbN).
+# Run it by hand to get the build and the packages as workflow artifacts only.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: test
+    runs-on: windows-2022
+    env:
+      ASSET: ThzLab_Windows_x64_${{ github.ref_name }}.zip
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Check the version against the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          uv sync --locked
+          uv run python -c "import sys; from thzlab_gui.version import __version__ as v; sys.exit(0 if 'v' + v == '${{ github.ref_name }}' else f'version.py has {v}, tag is ${{ github.ref_name }}')"
+
+      # build.bat fetches mermaid.js for the viewer (scripts/fetch_web_assets.py)
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          if (-not (Test-Path dist\ThzLab\updater.exe)) { throw "updater.exe is missing" }
+          $p = Start-Process dist\ThzLab\ThzLab.exe -ArgumentList '--quit-after', '5' -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "ThzLab.exe did not quit" }
+          if ($p.ExitCode -ne 0) { throw "ThzLab.exe exited with $($p.ExitCode)" }
+          # thzlab-cli.exe answers, makes a journal and lists it
+          $cli = (Resolve-Path dist\ThzLab\thzlab-cli.exe).Path
+          & $cli --help
+          if ($LASTEXITCODE -ne 0) { throw "thzlab-cli --help exited with $LASTEXITCODE" }
+          $journal = Join-Path $env:RUNNER_TEMP "journal"
+          & $cli init $journal
+          if ($LASTEXITCODE -ne 0) { throw "thzlab-cli init exited with $LASTEXITCODE" }
+          Push-Location $journal
+          & $cli list
+          $listed = $LASTEXITCODE
+          Pop-Location
+          if ($listed -ne 0) { throw "thzlab-cli list exited with $listed" }
+
+      - name: Archive
+        run: Compress-Archive -Path dist\ThzLab -DestinationPath $env:ASSET
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ThzLab_Windows_x64
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+
+  packages:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.1
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      # mermaid.js goes into the thzlab-gui wheel (its pyproject's artifacts)
+      - name: Fetch web assets
+        run: uv run --no-project python scripts/fetch_web_assets.py
+
+      - name: Build
+        run: uv build --all-packages --no-sources -o dist/packages
+
+      # Clean environments from the wheels: thzlab alone without Qt, thzlab[all]
+      - name: Check
+        env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: >-
+          uv run --locked --package thzlab-core
+          python check_packages.py dist/packages --tag "$TAG"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: python-packages
+          path: dist/packages/*
+          if-no-files-found: error
+
+  release:
+    needs: [build, packages]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ThzLab_Windows_x64
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: ThzLab_Windows_x64_${{ github.ref_name }}.zip
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          # release.py --again builds a tag again: the new zip replaces the old one
+          overwrite_files: true
+
+  # Published with the account's API token (secret PYPI_API_TOKEN), as ThzDAQ's
+  pypi:
+    needs: [build, packages]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-packages
+          path: dist
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          # A version on PyPI never changes: release.py --again rebuilds the
+          # zip, PyPI keeps the packages it got first
+          skip-existing: true

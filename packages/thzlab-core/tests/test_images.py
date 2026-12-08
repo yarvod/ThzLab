@@ -1,0 +1,51 @@
+import io
+from datetime import datetime
+
+import pytest
+from PIL import Image
+
+from thzlab_core.adapters.images import MODEL_SIDE, PillowImages
+from thzlab_core.application.errors import ImageError
+
+TAKEN = datetime(2026, 12, 8, 14, 31, 5).astimezone()
+
+
+def test_taken_at_from_exif_else_the_file(tmp_path, photo):
+    images = PillowImages(tmp_path / "cache")
+    assert images.describe(photo("a.jpg", TAKEN)).taken_at == TAKEN
+    plain = photo("b.png")
+    assert images.describe(plain).taken_at.date() == datetime.now().date()
+
+
+def test_hashes_are_remembered_until_the_file_changes(tmp_path, photo):
+    path = photo("a.jpg", TAKEN)
+    images = PillowImages(tmp_path / "cache")
+    first = images.sha256(path)
+    assert PillowImages(tmp_path / "cache").sha256(path) == first
+    photo("a.jpg", TAKEN, color=(0, 0, 0))
+    assert images.sha256(path) != first
+
+
+def test_thumbnails_and_model_pictures_are_turned_and_shrunk(tmp_path, photo):
+    images = PillowImages(tmp_path / "cache")
+    path = photo("a.jpg", size=(3000, 1000), orientation=6)  # held turned by 90°
+    with Image.open(images.thumbnail(path, 256)) as thumb:
+        assert thumb.size == (85, 256)
+    with Image.open(io.BytesIO(images.for_model(path))) as picture:
+        assert picture.size == (683, MODEL_SIDE)
+        assert picture.format == "JPEG"
+
+
+def test_heic_photos(tmp_path):
+    path = tmp_path / "IMG_1.HEIC"
+    Image.new("RGB", (50, 40), (10, 200, 10)).save(path, "HEIF")
+    images = PillowImages(tmp_path / "cache")
+    with Image.open(io.BytesIO(images.for_model(path))) as picture:
+        assert picture.size == (50, 40)
+
+
+def test_an_unreadable_photo_is_named(tmp_path):
+    path = tmp_path / "broken.jpg"
+    path.write_bytes(b"not a photo")
+    with pytest.raises(ImageError, match="broken.jpg"):
+        PillowImages(tmp_path / "cache").for_model(path)

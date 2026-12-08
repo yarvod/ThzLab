@@ -1,0 +1,49 @@
+[project]
+name = "thzlab"
+version = "0.0.1"
+description = "ThzLab: an electronic lab journal digitized from photographed pages (command, library, extras)"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "yarvod" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "thzlab-cli==0.0.1",
+    "thzlab-core==0.0.1",
+]
+
+# The command of thzlab-cli, declared here too: uv tool install links only the
+# commands of the package it is given (thzlab, thzlab[gui])
+[project.scripts]
+thzlab = "thzlab_cli.app:main"
+
+[project.urls]
+Homepage = "https://github.com/yarvod/ThzLab"
+Documentation = "https://github.com/yarvod/ThzLab/blob/master/docs/architecture.md"
+Issues = "https://github.com/yarvod/ThzLab/issues"
+Releases = "https://github.com/yarvod/ThzLab/releases"
+
+[project.optional-dependencies]
+gui = ["thzlab-gui==0.0.1"]
+all = ["thzlab-gui==0.0.1"]
+
+[tool.uv.sources]
+thzlab-cli = { workspace = true }
+thzlab-core = { workspace = true }
+thzlab-gui = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/thzlab"]

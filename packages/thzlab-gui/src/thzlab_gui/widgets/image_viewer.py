@@ -1,0 +1,250 @@
+"""Photographed pages to read: zoom with the wheel around the cursor, drag to move,
+Fit, 1:1, turn by a quarter, and a strip of the pages to go from one to another."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+
+from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap, QTransform
+from PySide6.QtWidgets import (
+    QFrame,
+    QGraphicsPixmapItem,
+    QGraphicsScene,
+    QGraphicsView,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from thzlab_gui import colors, theme
+
+ZOOM_STEP = 1.25
+ZOOM_MIN = 0.05
+ZOOM_MAX = 8.0
+STRIP_ICON = 64
+
+
+class ImageViewer(QGraphicsView):
+    """One picture; it fits the view until a person zooms."""
+
+    zoom_changed = Signal(float)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._scene = QGraphicsScene(self)
+        self._item = QGraphicsPixmapItem()
+        self._item.setTransformationMode(Qt.SmoothTransformation)
+        self._scene.addItem(self._item)
+        self.setScene(self._scene)
+        self.setBackgroundBrush(QColor(colors.BACKDROP))
+        self.setFrameShape(QFrame.NoFrame)
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setResizeAnchor(QGraphicsView.AnchorViewCenter)
+        self._fitting = True
+        self._rotation = 0
+
+    @property
+    def zoom(self) -> float:
+        return (
+            self.transform().m11()
+            if self._rotation % 180 == 0
+            else abs(self.transform().m12())
+        )
+
+    def set_image(self, image: QImage | None) -> None:
+        self._item.setPixmap(QPixmap.fromImage(image) if image else QPixmap())
+        self._scene.setSceneRect(self._item.boundingRect())
+        self._rotation = 0
+        self.fit()
+
+    def has_image(self) -> bool:
+        return not self._item.pixmap().isNull()
+
+    def fit(self) -> None:
+        self._fitting = True
+        self._apply_fit()
+
+    def actual_size(self) -> None:
+        self._fitting = False
+        self._set_zoom(1.0)
+
+    def zoom_by(self, factor: float) -> None:
+        self._fitting = False
+        self._set_zoom(min(ZOOM_MAX, max(ZOOM_MIN, self.zoom * factor)))
+
+    def rotate_by(self, degrees: int) -> None:
+        self._rotation = (self._rotation + degrees) % 360
+        if self._fitting:
+            self._apply_fit()
+        else:
+            self._set_zoom(self.zoom)
+
+    def wheelEvent(self, event) -> None:
+        if event.angleDelta().y() == 0:
+            super().wheelEvent(event)
+            return
+        self.zoom_by(ZOOM_STEP if event.angleDelta().y() > 0 else 1 / ZOOM_STEP)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self._fitting:
+            self._apply_fit()
+
+    def _apply_fit(self) -> None:
+        if not self.has_image():
+            return
+        self.setTransform(QTransform().rotate(self._rotation))
+        self.fitInView(self._item, Qt.KeepAspectRatio)
+        self.zoom_changed.emit(self.zoom)
+
+    def _set_zoom(self, zoom: float) -> None:
+        self.setTransform(QTransform().rotate(self._rotation).scale(zoom, zoom))
+        self.zoom_changed.emit(zoom)
+
+
+class PageViewer(QWidget):
+    """The pages of an entry: the viewer, its tools and the strip of pages. Pictures come
+    from `picture(path, size)`, which may answer later through `picture_ready`."""
+
+    def __init__(
+        self,
+        picture: Callable[[object, int], QImage | None],
+        page_size: int,
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._picture = picture
+        self._page_size = page_size
+        self._pages: list = []
+        self._current = 0
+        self.viewer = ImageViewer()
+        self._zoom_label = QLabel("")
+        self._zoom_label.setProperty("role", "muted")
+        self._zoom_label.setMinimumWidth(44)
+        self._zoom_label.setAlignment(Qt.AlignCenter)
+        self.viewer.zoom_changed.connect(
+            lambda z: self._zoom_label.setText(f"{z * 100:.0f}%")
+        )
+        self._empty = QLabel("Нет фото страниц")
+        self._empty.setProperty("role", "empty")
+        self._empty.setAlignment(Qt.AlignCenter)
+        self._strip = QListWidget()
+        self._strip.setViewMode(QListWidget.IconMode)
+        self._strip.setFlow(QListWidget.LeftToRight)
+        self._strip.setWrapping(False)
+        self._strip.setIconSize(QSize(STRIP_ICON, STRIP_ICON))
+        self._strip.setFixedHeight(STRIP_ICON + 34)
+        self._strip.setMovement(QListWidget.Static)
+        self._strip.setSpacing(4)
+        self._strip.currentRowChanged.connect(self.show_page)
+
+        tools = QHBoxLayout()
+        tools.setContentsMargins(6, 4, 6, 4)
+        for name, tip, slot in (
+            ("rotate-left", "Повернуть влево", lambda: self.viewer.rotate_by(-90)),
+            ("rotate-right", "Повернуть вправо", lambda: self.viewer.rotate_by(90)),
+            ("magnify-minus-outline", "Меньше", lambda: self.viewer.zoom_by(0.8)),
+        ):
+            tools.addWidget(_tool(name, tip, slot))
+        tools.addWidget(self._zoom_label)
+        tools.addWidget(
+            _tool("magnify-plus-outline", "Больше", lambda: self.viewer.zoom_by(1.25))
+        )
+        fit = QToolButton()
+        fit.setText("Fit")
+        fit.setToolTip("Вписать страницу")
+        fit.clicked.connect(self.viewer.fit)
+        actual = QToolButton()
+        actual.setText("1:1")
+        actual.setToolTip("Пиксель в пиксель")
+        actual.clicked.connect(self.viewer.actual_size)
+        tools.addWidget(fit)
+        tools.addWidget(actual)
+        tools.addStretch(1)
+        self._page_label = QLabel("")
+        self._page_label.setProperty("role", "muted")
+        tools.addWidget(self._page_label)
+
+        bar = QWidget()
+        bar.setProperty("bar", "true")
+        bar.setLayout(tools)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.viewer, 1)
+        layout.addWidget(self._empty, 1)
+        layout.addWidget(bar)
+        layout.addWidget(self._strip)
+        self._show_empty(True)
+
+    @property
+    def pages(self) -> list:
+        return list(self._pages)
+
+    @property
+    def current(self) -> int:
+        return self._current
+
+    def set_pages(self, pages: Sequence) -> None:
+        pages = list(pages)
+        if pages == self._pages:
+            return
+        self._pages = pages
+        self._strip.blockSignals(True)
+        self._strip.clear()
+        for i, page in enumerate(pages):
+            item = QListWidgetItem(str(i + 1))
+            item.setTextAlignment(Qt.AlignHCenter)
+            self._strip.addItem(item)
+        self._strip.blockSignals(False)
+        self._strip.setVisible(len(pages) > 1)
+        self._show_empty(not pages)
+        self._refresh_strip()
+        self._current = -1
+        self.show_page(0 if pages else -1)
+
+    def show_page(self, index: int) -> None:
+        if index == self._current or index >= len(self._pages):
+            return
+        self._current = index
+        if index < 0:
+            self.viewer.set_image(None)
+            self._page_label.setText("")
+            return
+        self._strip.setCurrentRow(index)
+        self._page_label.setText(f"страница {index + 1} из {len(self._pages)}")
+        self.viewer.set_image(self._picture(self._pages[index], self._page_size))
+
+    def picture_ready(self, key) -> None:
+        """A picture asked for earlier is made: show it where it belongs."""
+        path, size = key
+        if size == self._page_size and 0 <= self._current < len(self._pages):
+            if self._pages[self._current] == path:
+                self.viewer.set_image(self._picture(path, size))
+        if size == STRIP_ICON:
+            self._refresh_strip()
+
+    def _refresh_strip(self) -> None:
+        for i, page in enumerate(self._pages):
+            image = self._picture(page, STRIP_ICON) if len(self._pages) > 1 else None
+            if image is not None:
+                self._strip.item(i).setIcon(QIcon(QPixmap.fromImage(image)))
+
+    def _show_empty(self, empty: bool) -> None:
+        self.viewer.setVisible(not empty)
+        self._empty.setVisible(empty)
+
+
+def _tool(name: str, tip: str, slot) -> QToolButton:
+    button = QToolButton()
+    button.setIcon(theme.icon(name))
+    button.setToolTip(tip)
+    button.clicked.connect(slot)
+    return button

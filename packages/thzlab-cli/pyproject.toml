@@ -1,0 +1,43 @@
+[project]
+name = "thzlab-cli"
+version = "0.0.1"
+description = "ThzLab command line: the journal from a terminal and from scripts"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "yarvod" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "thzlab-core==0.0.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/yarvod/ThzLab"
+Documentation = "https://github.com/yarvod/ThzLab/blob/master/docs/architecture.md"
+Issues = "https://github.com/yarvod/ThzLab/issues"
+Releases = "https://github.com/yarvod/ThzLab/releases"
+
+[project.scripts]
+thzlab = "thzlab_cli.app:main"
+
+[tool.uv.sources]
+thzlab-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/thzlab_cli"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,119 @@
+"""Photos with Pillow (HEIC too): when they were taken, their hash, thumbnails and the
+JPEG a model gets."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import threading
+from datetime import datetime
+from pathlib import Path
+
+import pillow_heif
+from PIL import Image, ImageOps
+
+from thzlab_core.adapters.atomic import write_atomic
+from thzlab_core.application.errors import ImageError
+from thzlab_core.domain.grouping import InboxItem
+
+pillow_heif.register_heif_opener()
+
+IMAGE_SUFFIXES = frozenset(
+    {".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff"}
+)
+MODEL_SIDE = 2048  # long side of what the model gets: handwriting stays legible
+MODEL_QUALITY = 90
+THUMBNAIL_QUALITY = 85
+
+_EXIF_IFD = 0x8769
+_DATETIME_ORIGINAL = 36867
+_DATETIME = 306
+_EXIF_TIME = "%Y:%m:%d %H:%M:%S"
+
+
+def is_image(path: Path) -> bool:
+    return path.suffix.lower() in IMAGE_SUFFIXES
+
+
+class PillowImages:
+    """Photos of a journal; what is derived from them is kept in its `.thzlab/`."""
+
+    def __init__(self, cache: Path):
+        self._thumbs = cache / "thumbs"
+        self._hashes_file = cache / "hashes.json"
+        self._hashes: dict[str, list] | None = None  # path → [size, mtime_ns, sha256]
+        self._lock = threading.Lock()
+
+    def describe(self, path: Path) -> InboxItem:
+        return InboxItem(
+            path=path,
+            taken_at=self.taken_at(path),
+            size=path.stat().st_size,
+            sha256=self.sha256(path),
+        )
+
+    def taken_at(self, path: Path) -> datetime:
+        """When the photo was taken by its EXIF (local time), else when its file changed."""
+        try:
+            with Image.open(path) as image:
+                exif = image.getexif()
+                written = exif.get_ifd(_EXIF_IFD).get(_DATETIME_ORIGINAL) or exif.get(
+                    _DATETIME
+                )
+            if written:
+                return datetime.strptime(str(written).strip(), _EXIF_TIME).astimezone()
+        except (OSError, ValueError):
+            pass  # no readable EXIF time: the file's own time is the next best
+        return datetime.fromtimestamp(path.stat().st_mtime).astimezone()
+
+    def sha256(self, path: Path) -> str:
+        """The photo's hash, remembered while its size and time stay the same."""
+        stat = path.stat()
+        key = str(path.resolve())
+        with self._lock:
+            hashes = self._load_hashes()
+            known = hashes.get(key)
+            if known and known[0] == stat.st_size and known[1] == stat.st_mtime_ns:
+                return known[2]
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        with self._lock:
+            hashes[key] = [stat.st_size, stat.st_mtime_ns, digest]
+            self._save_hashes(hashes)
+        return digest
+
+    def thumbnail(self, path: Path, size: int) -> Path:
+        target = self._thumbs / f"{self.sha256(path)[:20]}-{size}.jpg"
+        if not target.exists():
+            write_atomic(target, self._jpeg(path, size, THUMBNAIL_QUALITY))
+        return target
+
+    def for_model(self, path: Path) -> bytes:
+        return self._jpeg(path, MODEL_SIDE, MODEL_QUALITY)
+
+    def _jpeg(self, path: Path, side: int, quality: int) -> bytes:
+        """The photo turned as it was held, shrunk to `side` on its long side, as JPEG."""
+        image = self._open(path)
+        image.thumbnail((side, side))
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=quality)
+        return out.getvalue()
+
+    def _open(self, path: Path) -> Image.Image:
+        """The photo turned as it was held (EXIF orientation), in RGB."""
+        try:
+            with Image.open(path) as image:
+                return ImageOps.exif_transpose(image).convert("RGB")
+        except (OSError, Image.DecompressionBombError) as error:
+            raise ImageError(f"cannot open {path.name}: {error}") from error
+
+    def _load_hashes(self) -> dict[str, list]:
+        if self._hashes is None:
+            try:
+                self._hashes = json.loads(self._hashes_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                self._hashes = {}  # a cache: lost or spoiled, it is made again
+        return self._hashes
+
+    def _save_hashes(self, hashes: dict[str, list]) -> None:
+        write_atomic(self._hashes_file, json.dumps(hashes).encode())

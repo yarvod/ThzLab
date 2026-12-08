@@ -1,0 +1,87 @@
+[project]
+name = "thzlab-workspace"
+# Not published (package = false): versions live in packages/, stamped by release.py
+version = "0.0.0"
+description = "ThzLab workspace: an electronic lab journal digitized from photographed pages"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "thzlab",
+    "thzlab-cli",
+    "thzlab-core",
+    "thzlab-gui",
+]
+
+[dependency-groups]
+dev = [
+    "import-linter>=2.1",
+    "packaging>=24", # tests/test_packages.py reads the requirements
+    "pillow>=11.1", # assets/make_icon.py draws the icon; PyInstaller converts it
+    "pyinstaller==6.12.0",
+    "pytest>=8.2",
+    "pytest-timeout>=2.3",
+    "pytest-xdist>=3.8.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+thzlab = { workspace = true }
+thzlab-cli = { workspace = true }
+thzlab-core = { workspace = true }
+thzlab-gui = { workspace = true }
+
+[tool.pytest.ini_options]
+# Each package keeps its own tests; tests/ checks the whole repository
+testpaths = [
+    "tests",
+    "packages/thzlab-core/tests",
+    "packages/thzlab-cli/tests",
+    "packages/thzlab-gui/tests",
+]
+addopts = "--import-mode=importlib --durations=10 -n auto --maxprocesses=6 --dist=worksteal --max-worker-restart=0"
+timeout = 120
+timeout_method = "thread"
+
+# Architecture boundaries (AGENTS.md, «Architecture Rules»; docs/architecture.md).
+# `uv run lint-imports` checks them in pre-commit and CI.
+[tool.importlinter]
+root_packages = ["thzlab", "thzlab_cli", "thzlab_core", "thzlab_gui"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Core knows no client"
+type = "forbidden"
+source_modules = ["thzlab_core"]
+forbidden_modules = ["thzlab", "thzlab_cli", "thzlab_gui"]
+
+[[tool.importlinter.contracts]]
+name = "Core and the command line have no Qt"
+type = "forbidden"
+source_modules = ["thzlab_core", "thzlab_cli", "thzlab"]
+forbidden_modules = ["PySide6", "qtawesome", "markdown_it"]
+
+[[tool.importlinter.contracts]]
+name = "Clients do not import each other"
+type = "independence"
+modules = ["thzlab_cli", "thzlab_gui"]
+
+[[tool.importlinter.contracts]]
+name = "Core layers point inward: compose -> adapters -> application -> domain"
+type = "layers"
+containers = ["thzlab_core"]
+layers = ["compose", "adapters", "application", "domain"]
+broken_contract_guidance = """
+The domain touches no files, clocks, network or threads and never imports application or
+adapters; the application reaches files, the index and the model through ports
+(application/ports.py) that adapters implement; only compose.py puts them together.
+"""
+
+[[tool.importlinter.contracts]]
+name = "No import cycles between sibling modules"
+type = "acyclic_siblings"
+ancestors = ["thzlab", "thzlab_cli", "thzlab_core", "thzlab_gui"]

@@ -1,0 +1,296 @@
+"""One entry to read: its title, date, notebook pages, tags and devices (a click searches
+by them), then its text as a document, its original pages, or both side by side."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QPushButton,
+    QSplitter,
+    QStackedWidget,
+    QTabWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+from thzlab_core.application.errors import EntryNotFound
+from thzlab_core.domain.entry import Entry, Status
+
+from thzlab_gui import theme
+from thzlab_gui.models.entries import short_date
+from thzlab_gui.models.journal import JournalModel
+from thzlab_gui.models.search import SearchModel
+from thzlab_gui.models.thumbnails import PAGE_SIZE, Thumbnails
+from thzlab_gui.render import mermaid_script, render
+from thzlab_gui.views.cards import pages_text
+from thzlab_gui.widgets.chips import ChipRow
+from thzlab_gui.widgets.image_viewer import PageViewer
+
+TEXT_TAB, ORIGINAL_TAB, SIDE_TAB = 0, 1, 2
+
+
+@dataclass(frozen=True)
+class Banner:
+    """What the entry's status asks of a person, above its text."""
+
+    kind: str  # the label's look
+    text: str
+    action: str  # the button's text, "" for none
+    action_key: str  # which of the view's requests the button sends
+
+
+BANNERS = {
+    Status.DRAFT: Banner(
+        "draft", "Черновик: проверьте текст рядом с фото", "Проверить", "review"
+    ),
+    Status.FAILED: Banner(
+        "failed", "Распознать не удалось: {error}", "Повторить", "retry"
+    ),
+}
+READING = Banner("digitizing", "Модель читает страницы…", "", "")
+# Digitizing, but nobody reads it: the program was closed while the model read
+INTERRUPTED = Banner(
+    "failed", "Распознавание прервалось, страницы не прочитаны", "Распознать", "retry"
+)
+
+
+def banner_for(entry: Entry, waiting: bool) -> Banner | None:
+    if entry.status is Status.DIGITIZING:
+        return READING if waiting else INTERRUPTED
+    return BANNERS.get(entry.status)
+
+
+class EntryView(QWidget):
+    token_clicked = Signal(str)
+    edit_requested = Signal(str)
+    review_requested = Signal(str)
+    retry_requested = Signal(str)
+    redigitize_requested = Signal(str)
+    delete_requested = Signal(str)
+
+    def __init__(
+        self,
+        journal: JournalModel,
+        search: SearchModel,
+        thumbnails: Thumbnails,
+        html_view: Callable[[], QWidget],
+        waiting: Callable[[str], bool],
+        parent: QWidget | None = None,
+    ):
+        super().__init__(parent)
+        self._journal = journal
+        self._search = search
+        self._waiting = waiting
+        self.entry: Entry | None = None
+        self._banner_actions = {
+            "review": self.review_requested,
+            "retry": self.retry_requested,
+        }
+
+        self._title = QLabel()
+        self._title.setProperty("role", "title")
+        self._title.setWordWrap(True)
+        self._title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._meta = QLabel()
+        self._meta.setProperty("role", "muted")
+        self._chips = ChipRow()
+        self._chips.clicked.connect(self.token_clicked)
+        edit = QToolButton()
+        edit.setIcon(theme.icon("pencil-outline"))
+        edit.setToolTip("Править (E)")
+        edit.clicked.connect(lambda: self._send(self.edit_requested))
+        self._more = QToolButton()
+        self._more.setIcon(theme.icon("dots-horizontal"))
+        self._more.setToolTip("Ещё")
+        self._more.setPopupMode(QToolButton.InstantPopup)
+        self._menu = QMenu(self)
+        self._menu.aboutToShow.connect(self._fill_menu)
+        self._more.setMenu(self._menu)
+
+        self._banner = QLabel()
+        self._banner.setWordWrap(True)
+        self._banner_button = QPushButton()
+        self._banner_button.clicked.connect(self._banner_clicked)
+        banner_row = QHBoxLayout()
+        banner_row.addWidget(self._banner, 1)
+        banner_row.addWidget(self._banner_button)
+        self._banner_box = QWidget()
+        self._banner_box.setLayout(banner_row)
+        banner_row.setContentsMargins(0, 0, 0, 0)
+
+        top = QHBoxLayout()
+        top.addWidget(self._title, 1)
+        top.addWidget(edit, 0, Qt.AlignTop)
+        top.addWidget(self._more, 0, Qt.AlignTop)
+        header = QVBoxLayout()
+        header.setContentsMargins(18, 14, 18, 8)
+        header.setSpacing(6)
+        header.addLayout(top)
+        header.addWidget(self._meta)
+        header.addWidget(self._chips)
+        header.addWidget(self._banner_box)
+
+        self._text = html_view()
+        self._original = PageViewer(thumbnails.image, PAGE_SIZE)
+        self._side_text = html_view()
+        self._side_original = PageViewer(thumbnails.image, PAGE_SIZE)
+        side = QSplitter(Qt.Horizontal)
+        side.addWidget(self._side_original)
+        side.addWidget(self._side_text)
+        side.setSizes([500, 500])
+        for viewer in (self._original, self._side_original):
+            thumbnails.ready.connect(viewer.picture_ready)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(self._text, "Текст")
+        self.tabs.addTab(self._original, "Оригинал")
+        self.tabs.addTab(side, "Рядом")
+
+        page = QWidget()
+        page.setProperty("surface", "base")
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addLayout(header)
+        layout.addWidget(self.tabs, 1)
+        self._none = QLabel("Выберите запись слева")
+        self._none.setProperty("role", "empty")
+        self._none.setAlignment(Qt.AlignCenter)
+        self._stack = QStackedWidget()
+        self._stack.addWidget(self._none)
+        self._stack.addWidget(page)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(self._stack)
+
+        for keys, slot in (
+            (QKeySequence(Qt.Key_Space), self.toggle_original),
+            (QKeySequence(Qt.Key_E), lambda: self._send(self.edit_requested)),
+        ):
+            shortcut = QShortcut(keys, self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(slot)
+        search.changed.connect(self._render)
+
+    def show_entry(self, entry_id: str | None) -> None:
+        try:
+            self.entry = self._journal.journal.entry(entry_id) if entry_id else None
+        except EntryNotFound:
+            self.entry = None
+        self._stack.setCurrentIndex(1 if self.entry else 0)
+        if self.entry is None:
+            return
+        entry = self.entry
+        self._title.setText(entry.title or "Без названия")
+        parts = [short_date(entry.day)]
+        if pages_text(entry):
+            parts.append(pages_text(entry))
+        if entry.doubts:
+            parts.append(f"⚠ сомнений: {len(entry.doubts)}")
+        self._meta.setText("  ·  ".join(parts))
+        chips = [(f"#{t}", f"#{t}", "true") for t in entry.tags]
+        chips += [(f"@{d}", f"@{d}", "device") for d in entry.devices]
+        self._chips.show_chips(chips)
+        self._show_banner(entry)
+        pages = [self._journal.journal.page_path(entry.id, i) for i in entry.images]
+        self._original.set_pages(pages)
+        self._side_original.set_pages(pages)
+        self._render()
+
+    def refresh(self) -> None:
+        self.show_entry(self.entry.id if self.entry else None)
+
+    def toggle_original(self) -> None:
+        self.tabs.setCurrentIndex(
+            ORIGINAL_TAB if self.tabs.currentIndex() != ORIGINAL_TAB else TEXT_TAB
+        )
+
+    def _render(self) -> None:
+        if self.entry is None:
+            return
+        page = render(
+            self.entry.body, marks=self._search.marks(), mermaid=mermaid_script()
+        )
+        self._text.show_page(page)
+        self._side_text.show_page(page)
+
+    def _show_banner(self, entry: Entry) -> None:
+        banner = banner_for(entry, self._waiting(entry.id))
+        self._banner_box.setVisible(banner is not None)
+        if banner is None:
+            return
+        attempts = self._journal.journal.attempts(entry.id)
+        error = attempts[-1].error if attempts and attempts[-1].error else ""
+        self._banner.setText(banner.text.format(error=error))
+        self._banner.setProperty("banner", banner.kind)
+        theme.repolish(self._banner)
+        self._banner_button.setText(banner.action)
+        self._banner_button.setVisible(bool(banner.action))
+
+    def _banner_clicked(self) -> None:
+        if self.entry is None:
+            return
+        banner = banner_for(self.entry, self._waiting(self.entry.id))
+        if banner is not None and banner.action_key:
+            self._send(self._banner_actions[banner.action_key])
+
+    def _send(self, signal) -> None:
+        if self.entry is not None:
+            signal.emit(self.entry.id)
+
+    def _fill_menu(self) -> None:
+        menu = self._menu
+        menu.clear()
+        if self.entry is None:
+            return
+        entry_id = self.entry.id
+        menu.addAction(
+            theme.icon("pencil-outline"),
+            "Править",
+            lambda: self._send(self.edit_requested),
+        )
+        if self.entry.images:
+            menu.addAction(
+                theme.icon("refresh"),
+                "Распознать заново…",
+                lambda: self._send(self.redigitize_requested),
+            )
+        history = menu.addMenu(theme.icon("history"), "История версий")
+        versions = self._journal.journal.history(entry_id)
+        history.setEnabled(bool(versions))
+        for version in versions:
+            history.addAction(
+                f"{version.saved_at:%Y-%m-%d %H:%M}",
+                lambda v=version.name: self._restore(entry_id, v),
+            )
+        menu.addSeparator()
+        menu.addAction(
+            theme.icon("folder-outline"),
+            "Показать папку",
+            lambda: QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(self._journal.journal.entry_dir(entry_id)))
+            ),
+        )
+        menu.addAction(
+            theme.icon("content-copy"),
+            "Скопировать Markdown",
+            lambda: QGuiApplication.clipboard().setText(self.entry.body),
+        )
+        menu.addSeparator()
+        menu.addAction(
+            theme.icon("trash-can-outline"),
+            "В корзину",
+            lambda: self._send(self.delete_requested),
+        )
+
+    def _restore(self, entry_id: str, version: str) -> None:
+        """An earlier version becomes the entry again (the current one goes to history)."""
+        self._journal.save(self._journal.journal.version(entry_id, version))
+        self.refresh()
