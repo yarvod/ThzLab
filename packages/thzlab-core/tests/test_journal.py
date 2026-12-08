@@ -21,7 +21,9 @@ def digitized_entry(journal, photo, name="p.jpg", taken=TAKEN):
 def test_init_makes_a_journal_and_finds_it_from_below(tmp_path):
     journal = init_journal(tmp_path / "j", "SIS lab")
     assert journal.info.name == "SIS lab"
-    assert (tmp_path / "j" / ".gitignore").read_text() == ".thzlab/\n.trash/\n"
+    assert (tmp_path / "j" / ".gitignore").read_text(
+        encoding="utf-8"
+    ) == ".thzlab/\n.trash/\n"
     (tmp_path / "j" / "entries" / "deep").mkdir()
     assert find_journal(tmp_path / "j" / "entries" / "deep") == tmp_path / "j"
     assert find_journal(tmp_path) is None
@@ -120,8 +122,13 @@ def test_sync_sees_files_changed_elsewhere(journal):
     assert not journal.sync()
 
     file = journal.entry_file(first.id)
-    file.write_text(file.read_text().replace("Первая", "Изменённая"))
-    journal.entry_file(second.id).write_text("---\ntitle: [unclosed\n---\n")
+    file.write_text(
+        file.read_text(encoding="utf-8").replace("Первая", "Изменённая"),
+        encoding="utf-8",
+    )
+    journal.entry_file(second.id).write_text(
+        "---\ntitle: [unclosed\n---\n", encoding="utf-8"
+    )
     changes = journal.sync()
     assert set(changes.changed) == {first.id, second.id}
     assert [b.entry_id for b in changes.broken] == [second.id]
@@ -134,6 +141,7 @@ def test_sync_sees_files_changed_elsewhere(journal):
 
 def test_reindex_builds_the_index_from_files(journal, photo):
     entry = digitized_entry(journal, photo)
+    journal.close()  # Windows deletes no file a connection holds open
     (journal.root / ".thzlab" / "index.sqlite").unlink()
     reopened = open_journal(journal.root, simulate=True)
     assert [h.entry.id for h in reopened.search("смеситель")] == [entry.id]

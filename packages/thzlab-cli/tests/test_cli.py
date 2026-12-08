@@ -108,7 +108,9 @@ def test_providers_keep_keys_in_the_keyring(tmp_path, capsys, monkeypatch, isola
         "--default",
     )
     assert isolated.keys == {("thzlab", "openai"): "sk-secret"}
-    assert "sk-secret" not in (tmp_path / "config" / "providers.toml").read_text()
+    assert "sk-secret" not in (tmp_path / "config" / "providers.toml").read_text(
+        encoding="utf-8"
+    )
 
     _, out, _ = run(capsys, "providers", "list")
     assert out.splitlines() == [

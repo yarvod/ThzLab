@@ -69,7 +69,9 @@ def test_write_derives_data_and_keeps_history(tmp_path):
     stamp = store.write(ENTRY, keep_history=True)
     assert store.stamps() == {ENTRY.id: stamp}
     assert store.read(ENTRY.id) == ENTRY
-    data = json.loads((store.entry_dir(ENTRY.id) / "data.json").read_text())
+    data = json.loads(
+        (store.entry_dir(ENTRY.id) / "data.json").read_text(encoding="utf-8")
+    )
     assert data["tables"][0]["rows"] == [[2.8, 41.0]]
     assert data["tables"][0]["doubts"] == [[0, 1]]
     assert store.versions(ENTRY.id) == []

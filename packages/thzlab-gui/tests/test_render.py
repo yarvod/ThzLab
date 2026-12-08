@@ -60,7 +60,7 @@ def test_mermaid_without_its_script_is_code_with_a_caption():
 
 def test_mermaid_with_its_script_is_drawn_from_the_local_file(tmp_path):
     script = tmp_path / "mermaid.min.js"
-    script.write_text("// mermaid")
+    script.write_text("// mermaid", encoding="utf-8")
 
     page = render(BODY, mermaid=script)
 

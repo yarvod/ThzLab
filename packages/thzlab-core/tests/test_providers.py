@@ -23,7 +23,7 @@ def providers(tmp_path, keys, made):
 def test_servers_with_keys_in_the_keyring_not_the_file(tmp_path, providers, keys, made):
     providers.add("openai", "https://api.openai.com/v1/", "gpt-4.1", key="sk-1")
     providers.add("local", "http://localhost:11434/v1", "qwen2.5vl")
-    assert "sk-1" not in (tmp_path / "providers.toml").read_text()
+    assert "sk-1" not in (tmp_path / "providers.toml").read_text(encoding="utf-8")
     assert [(p.name, p.base_url, p.has_key) for p in providers.all()] == [
         ("openai", "https://api.openai.com/v1", True),
         ("local", "http://localhost:11434/v1", False),

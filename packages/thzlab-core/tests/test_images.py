@@ -1,4 +1,5 @@
 import io
+import os
 from datetime import datetime
 
 import pytest
@@ -22,7 +23,10 @@ def test_hashes_are_remembered_until_the_file_changes(tmp_path, photo):
     images = PillowImages(tmp_path / "cache")
     first = images.sha256(path)
     assert PillowImages(tmp_path / "cache").sha256(path) == first
+    stamp = path.stat().st_mtime_ns
     photo("a.jpg", TAKEN, color=(0, 0, 0))
+    # The time a later change gets: Windows keeps one time for two writes in a clock tick
+    os.utime(path, ns=(stamp, stamp + 1_000_000_000))
     assert images.sha256(path) != first
 
 
