@@ -9,11 +9,12 @@ from datetime import date, datetime
 import pytest
 from PIL import Image
 from conftest import wait_until
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import (
     QDragEnterEvent,
     QDropEvent,
     QGuiApplication,
+    QMouseEvent,
     QNativeGestureEvent,
     QPointingDevice,
     QWheelEvent,
@@ -506,9 +507,17 @@ def test_a_report_is_zoomed_as_a_person_likes(app, tmp_path):
 
     across = pdf_view.horizontalScrollBar()
     across.setValue(200)
-    QTest.mousePress(pdf_view.viewport(), Qt.LeftButton, pos=QPoint(300, 300))
-    QTest.mouseMove(pdf_view.viewport(), QPoint(250, 300))
-    QTest.mouseRelease(pdf_view.viewport(), Qt.LeftButton, pos=QPoint(250, 300))
+    # Sent to the viewport as they come: QTest.mouseMove goes through the platform's
+    # cursor, which on Windows offscreen moves by other than the points given
+    for kind, at, buttons in (
+        (QEvent.MouseButtonPress, QPointF(300, 300), Qt.LeftButton),
+        (QEvent.MouseMove, QPointF(250, 300), Qt.LeftButton),
+        (QEvent.MouseButtonRelease, QPointF(250, 300), Qt.NoButton),
+    ):
+        QApplication.sendEvent(
+            pdf_view.viewport(),
+            QMouseEvent(kind, at, at, Qt.LeftButton, buttons, Qt.NoModifier),
+        )
     assert across.value() == 250  # the page follows the hand
 
     (whole,) = [
