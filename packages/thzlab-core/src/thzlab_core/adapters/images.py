@@ -15,7 +15,7 @@ from PIL import Image, ImageOps
 
 from thzlab_core.adapters.atomic import write_atomic
 from thzlab_core.application.errors import ImageError
-from thzlab_core.domain.grouping import InboxItem
+from thzlab_core.domain.grouping import InboxItem, time_in_name
 
 pillow_heif.register_heif_opener()
 
@@ -54,7 +54,9 @@ class PillowImages:
         )
 
     def taken_at(self, path: Path) -> datetime:
-        """When the photo was taken by its EXIF (local time), else when its file changed."""
+        """When the photo was taken (local time): by its EXIF, else by its name
+        (messengers drop EXIF but name the photo by its time), else when its file
+        changed."""
         try:
             with Image.open(path) as image:
                 exif = image.getexif()
@@ -64,7 +66,10 @@ class PillowImages:
             if written:
                 return datetime.strptime(str(written).strip(), _EXIF_TIME).astimezone()
         except (OSError, ValueError):
-            pass  # no readable EXIF time: the file's own time is the next best
+            pass  # no readable EXIF time: the name or the file's own time tells
+        named = time_in_name(path.name)
+        if named is not None:
+            return named.astimezone()
         return datetime.fromtimestamp(path.stat().st_mtime).astimezone()
 
     def sha256(self, path: Path) -> str:

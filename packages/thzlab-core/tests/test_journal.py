@@ -9,6 +9,7 @@ from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.application.errors import DigitizeError, JournalError, NotAJournal
 from thzlab_core.compose import find_journal, init_journal, open_journal
 from thzlab_core.domain.attachment import Kind
+from thzlab_core.domain.digitized import ReadingNotes, notes
 from thzlab_core.domain.entry import Status
 
 TAKEN = datetime(2026, 12, 8, 14, 31).astimezone()
@@ -179,7 +180,8 @@ def test_propose_leaves_the_entry_as_it_is(journal, photo):
     entry = digitized_entry(journal, photo)
     edited = journal.save(replace(journal.accept(entry.id), body="правка\n"))
     proposal = journal.propose(entry.id, hint="две колонки")
-    assert proposal.body != edited.body
+    assert proposal.drafts == ()
+    assert proposal.entry.body != edited.body
     assert journal.entry(entry.id).body == "правка\n"
     assert [a.hint for a in journal.attempts(entry.id)] == ["", "две колонки"]
 
@@ -198,8 +200,8 @@ def test_one_photo_with_two_dates_makes_two_entries(journal, photo, monkeypatch)
     assert [a.model for a in journal.attempts(later.id)] == ["simulated"]
     assert journal.count("status:draft") == 2
     # Read again, each entry gets what the model read under its own date
-    assert journal.propose(later.id).title == "Охлаждение криостата"
-    assert journal.propose(entry.id).title == first.title
+    assert journal.propose(later.id).entry.title == "Охлаждение криостата"
+    assert journal.propose(entry.id).entry.title == first.title
 
 
 def test_reading_an_entry_again_makes_no_new_entries(journal, photo, monkeypatch):
@@ -218,7 +220,133 @@ def test_reading_an_entry_again_makes_no_new_entries(journal, photo, monkeypatch
     assert journal.history(later.id)  # the reviewed text is kept
     (again,) = journal.digitize(first.id)
     assert again.id == first.id and again.date == date(2026, 12, 8)
+    assert journal.propose(first.id).drafts == ()
     assert journal.count() == 2
+
+
+def test_pages_added_later_are_read_with_the_others(journal, photo, monkeypatch):
+    """A page photographed later joins the entry; read again, the entry is read over all
+    its pages, and a date that begins on the new page becomes a draft of its own, once."""
+    entry = digitized_entry(journal, photo, "a.jpg")
+    later = journal.add_to_inbox([photo("b.jpg", TAKEN + timedelta(days=1))])
+
+    added = journal.add_pages(entry.id, later)
+    assert added.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert journal.page_path(entry.id, "pages/p2.jpg").is_file()
+    assert journal.inbox() == []
+    assert journal.history(entry.id)
+    with pytest.raises(JournalError):
+        journal.add_pages(entry.id, [])
+
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    proposal = journal.propose(entry.id)
+    assert proposal.entry.date == date(2026, 12, 8)
+    (new,) = proposal.drafts
+    assert new.date == date(2026, 12, 9) and new.status is Status.DRAFT
+    assert new.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert journal.propose(entry.id).drafts == ()  # the new date has its entry now
+    (again,) = journal.digitize(entry.id)
+    assert journal.count() == 2
+
+
+def test_a_part_joins_the_entry_it_goes_on_from(journal, photo):
+    """Photos read apart cut an entry in two: the head of the second photo, before any
+    date, joins the entry of the first."""
+    whole = digitized_entry(journal, photo, "a.jpg", TAKEN)
+    whole = journal.save(replace(journal.accept(whole.id), tags=("iv",)))
+    part = digitized_entry(journal, photo, "b.jpg", TAKEN + timedelta(minutes=2))
+    part = journal.save(replace(part, date=None, body="продолжение\n", tags=("cryo",)))
+    assert [s.id for s in journal.preceding(part.id)] == [whole.id]
+
+    joined = journal.join(part.id, whole.id)
+
+    assert joined.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert joined.body == whole.body.strip() + "\n\nпродолжение\n"
+    assert joined.tags == ("iv", "cryo")
+    assert joined.status is Status.DRAFT  # what was added is checked again
+    assert journal.entry(whole.id) == joined
+    assert [h.entry.id for h in journal.search("")] == [whole.id]
+    assert (journal.root / ".trash" / "entries" / part.id).is_dir()
+    with pytest.raises(JournalError):
+        journal.join(whole.id, whole.id)
+
+
+def test_a_photo_an_entry_has_is_not_joined_twice(journal, photo, monkeypatch):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    entry = journal.create_entry(journal.add_to_inbox([photo("a.jpg", TAKEN)]))
+    first, later = journal.digitize(entry.id)  # copies of one photo
+    assert journal.preceding(later.id) == []  # an entry of its own photo is not one
+    assert journal.join(later.id, first.id).images == ("pages/p1.jpg",)
+
+
+def test_the_pages_of_an_entry_are_put_in_another_order(journal, photo):
+    entry = digitized_entry(journal, photo, "a.jpg")
+    entry = journal.add_pages(
+        entry.id, journal.add_to_inbox([photo("b.jpg", TAKEN + timedelta(minutes=1))])
+    )
+    assert [a.pages for a in journal.attempts(entry.id)] == [["pages/p1.jpg"]]
+
+    moved = journal.order_pages(entry.id, ["pages/p2.jpg", "pages/p1.jpg"])
+
+    assert moved.images == ("pages/p2.jpg", "pages/p1.jpg")
+    assert journal.entry(entry.id).images == moved.images
+    journal.propose(entry.id)
+    assert journal.attempts(entry.id)[-1].pages == ["pages/p2.jpg", "pages/p1.jpg"]
+    for wrong in (["pages/p1.jpg"], ["pages/p1.jpg", "pages/p1.jpg"], ["x", "y"]):
+        with pytest.raises(JournalError):
+            journal.order_pages(entry.id, wrong)
+
+
+def test_a_draft_split_off_knows_its_pages_as_read(journal, photo, monkeypatch):
+    """Its photos are copies under names of its own: the reading speaks of them."""
+    items = journal.add_to_inbox(
+        [photo("a.jpg", TAKEN), photo("b.jpg", TAKEN + timedelta(minutes=1))]
+    )
+    entry = journal.create_entry(items)
+    journal.order_pages(entry.id, ["pages/p2.jpg", "pages/p1.jpg"])
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+
+    first, other = journal.digitize(entry.id)
+
+    assert journal.attempts(first.id)[-1].pages == ["pages/p2.jpg", "pages/p1.jpg"]
+    read = journal.attempts(other.id)[-1]
+    assert read.pages == list(other.images)
+    assert notes(other, read) == ReadingNotes()
+
+
+class CutOff(SimulatedDigitizer):
+    """The model finds the entry running off the last page."""
+
+    def digitize(self, pages, context):
+        result = super().digitize(pages, context)
+        for read in result.answer.entries:
+            read.goes_on = True
+        return result
+
+
+def test_an_entry_the_model_found_cut_off_is_the_likeliest(journal, photo, monkeypatch):
+    early = digitized_entry(journal, photo, "a.jpg", TAKEN)
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: CutOff())
+    cut = digitized_entry(journal, photo, "b.jpg", TAKEN - timedelta(minutes=10))
+    monkeypatch.undo()
+    part = digitized_entry(journal, photo, "c.jpg", TAKEN + timedelta(minutes=5))
+    # `early` was photographed after `cut`, nearer the part, but goes on nowhere
+    assert [s.id for s in journal.preceding(part.id)] == [cut.id, early.id]
+
+
+def test_the_entry_photographed_right_before_is_the_likeliest(journal, photo):
+    early = digitized_entry(journal, photo, "a.jpg", TAKEN)
+    before = digitized_entry(journal, photo, "b.jpg", TAKEN + timedelta(minutes=10))
+    after = digitized_entry(journal, photo, "d.jpg", TAKEN + timedelta(minutes=30))
+    part = digitized_entry(journal, photo, "c.jpg", TAKEN + timedelta(minutes=20))
+    old = digitized_entry(journal, photo, "e.jpg", TAKEN + timedelta(minutes=15))
+    journal.save(replace(old, created=old.created - timedelta(days=3)))
+    typed = journal.new_entry("Без фото", "текст")
+
+    found = [s.id for s in journal.preceding(part.id)]
+
+    assert found == [before.id, early.id, after.id]
+    assert typed.id not in found
 
 
 def test_the_model_uses_only_the_journals_tags_unless_let(journal, photo):
@@ -228,7 +356,7 @@ def test_the_model_uses_only_the_journals_tags_unless_let(journal, photo):
     )
     assert draft.tags == ("iv",)
     journal.update_info(replace(journal.info, model_tags=True))
-    assert journal.propose(draft.id).tags == ("iv", "sis")
+    assert journal.propose(draft.id).entry.tags == ("iv", "sis")
 
 
 def test_tags_made_renamed_and_deleted_by_hand(journal):

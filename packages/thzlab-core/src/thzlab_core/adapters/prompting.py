@@ -33,13 +33,18 @@ def system_text(context: DigitizeContext) -> str:
 def told(context: DigitizeContext, pages: int) -> str:
     """What the model is told besides the photos."""
     lines = [
-        f"The {pages} photo(s) are pages of the paper journal, in order. Split them "
-        "into entries: one per date written.",
+        f"The {pages} photo(s) are pages of the paper journal, numbered from 1 in the "
+        "order photographed. Split them into entries: one per date written.",
         context.tags_rule(),
     ]
     if context.hint:
         lines.append("A hint from the person: " + context.hint)
     return "\n".join(lines)
+
+
+def caption(number: int) -> str:
+    """What goes before a photo: its number, as `page_order` names it."""
+    return f"Photo {number}:"
 
 
 def schema_in_prompt() -> str:

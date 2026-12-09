@@ -61,10 +61,9 @@ from thzlab_gui.views.settings_dialog import SettingsDialog
 from thzlab_gui.views.sidebar import Sidebar
 from thzlab_gui.views.tables_view import TablesView
 from thzlab_gui.views.update_dialog import UpdateDialog
-from thzlab_gui.widgets.drops import local_paths
+from thzlab_gui.widgets.drops import PHOTOS, local_paths
 from thzlab_gui.widgets.html_view import default_factory
 
-PHOTOS = "Фото (*.jpg *.jpeg *.png *.heic *.heif *.webp *.tif *.tiff);;Все файлы (*)"
 ENTRIES_SPLITTER = "entries"
 BODY_SPLITTER = "body"
 STATUS_MESSAGE_MS = 6000
@@ -205,6 +204,18 @@ class MainWindow(QMainWindow):
             STATUS_MESSAGE_MS,
         )
         self.show_screen(Screen.INBOX)
+        return added
+
+    def add_pages(self, entry_id: str, paths: list[Path]) -> int:
+        """Photos as the entry's last pages; an entry read already is read again over
+        all of them, its proposal shown on the review."""
+        added = self.journal.add_pages(entry_id, paths)
+        if not added:
+            self.statusBar().showMessage("Эти фото уже в журнале", STATUS_MESSAGE_MS)
+            return 0
+        self.statusBar().showMessage(f"Страниц добавлено: {added}", STATUS_MESSAGE_MS)
+        if not self.journal.journal.entry(entry_id).status.unread:
+            self._redigitize(entry_id)
         return added
 
     def choose_photos(self) -> None:
@@ -478,6 +489,7 @@ class MainWindow(QMainWindow):
         self.entry_view.delete_requested.connect(self.delete_entry)
         self.entry_view.attempts_requested.connect(self.show_attempts)
         self.entry_view.photos_dropped.connect(self.import_photos)
+        self.entry_view.pages_dropped.connect(self.add_pages)
         self.review_view.attempts_requested.connect(self.show_attempts)
         self.inbox_view.import_requested.connect(self.choose_photos)
         self.inbox_view.entries_made.connect(self._sent_to_model)

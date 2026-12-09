@@ -21,9 +21,12 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     `Table` with units from the header, Mermaid blocks as `Diagram`, doubts `⟦?…⟧`, plain text,
     `unmark`), `query.py` (the search language → `Query`; `toggle`/`token_for` for the
     sidebar's chips), `digitized.py` (the model's answer `Digitized` as a msgspec Struct: one
-    `DigitizedEntry` per date written; its JSON schema generated from it; `Attempt` with what
+    `DigitizedEntry` per date written, cut at its start or end (`begins_before`, `goes_on`),
+    and the page order the model found; its JSON schema generated from it; `ReadingNotes`
+    of the last reading against the pages now; `Attempt` with the pages given, what
     the model was told and its raw answer, `DigitizeContext` with the tags rule,
-    `Digitization`), `grouping.py` (inbox photos taken close together → one entry),
+    `Digitization`), `grouping.py` (when a photo was taken by its name, `time_in_name`;
+    inbox photos taken close together → one entry),
     `info.py` (the journal's `thzlab.toml`: name, tags and `model_tags`,
     instructions, saved searches).
   - `application/`: `ports.py` (`EntryStore`, `SearchIndex`, `Digitizer`, `Images`,
@@ -46,7 +49,8 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     the raw answer to `thzlab_core.model`, `simulated.py` (the model of `--simulate` and
     tests; `dates` entries per reading), `attachments.py` (attachments as files: how an
     entry spells a path, what is there, PDFs two levels down), `images.py` (Pillow + pillow-heif:
-    EXIF orientation and time, thumbnails, JPEG for the model, sha256 against re-imports),
+    EXIF orientation and time (else the name's), thumbnails, JPEG for the model,
+    sha256 against re-imports),
     `config.py` (`thzlab.toml`; the program's `providers.toml` in
     `platformdirs.user_config_dir("ThzLab")`; keys in `keyring`, service `thzlab`; the
     program's log file `program_log_file()`),
@@ -88,17 +92,23 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     Accept → the next; drafts join as they come), `tables.py`, `providers.py`,
     `update_check.py`, `log.py` (`LogBook`: the program's log to its file and to the window).
   - `widgets/`: `flow.py`, `chips.py` (chips with completion), `drops.py` (dropped paths;
-    views that pass drops on to the widget they are in), `html_view.py` (QtWebEngine,
+    the photo filter of file dialogs; views that pass drops on to the widget they are
+    in), `html_view.py` (QtWebEngine,
     or a QTextBrowser where it cannot run, e.g. offscreen), `image_viewer.py` (zoom, pan,
-    Fit, 1:1, rotation, page strip), `markdown_editor.py` (highlighting, doubts, F8 /
+    Fit, 1:1, rotation, page strip, a page moved earlier or later),
+    `markdown_editor.py` (highlighting, doubts, F8 /
     Shift+F8, Ctrl+. unmarks one).
   - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, tags completed after `#`),
-    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты;
-    folders and files dropped on it are attached),
+    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты; pages moved earlier or later;
+    folders and files dropped on it are attached, photos become its pages or go to
+    the inbox, as a person answers),
     `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF
     reports in the window, QtPdf), `inbox_view.py` (suggested groups), `queue_view.py` (the
-    model's queue above the review), `review_view.py` + `proposal.py` (Re-digitize shown
-    against the current text), `attempts_view.py` (what the model was told and answered),
+    model's queue above the review), `review_view.py` + `proposal.py` (the draft's date in
+    the header; what the model found of the pages, a button each: another order,
+    a page missing after or before, a reading out of date; pages moved there;
+    Re-digitize shown against the current text; a draft with no date joins the entry it
+    goes on from), `attempts_view.py` (what the model was told and answered),
     `log_view.py` (Help → the program's log), `tables_view.py`, `calendar_view.py`,
     `settings_dialog.py` (models, journal, tags, updates), `update_dialog.py`, `welcome.py`.
   - `updates.py` (the latest GitHub release: check, download, start the updater) and

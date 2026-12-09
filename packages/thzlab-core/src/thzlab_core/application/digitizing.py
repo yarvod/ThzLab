@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from thzlab_core.application.errors import DigitizeError
@@ -28,7 +29,9 @@ def context_for(info: JournalInfo, used: Facets, hint: str) -> DigitizeContext:
     )
 
 
-def succeeded(result: Digitization, at: datetime, hint: str) -> Attempt:
+def succeeded(
+    result: Digitization, at: datetime, hint: str, pages: Sequence[str]
+) -> Attempt:
     return Attempt(
         at=at,
         model=result.model,
@@ -40,11 +43,16 @@ def succeeded(result: Digitization, at: datetime, hint: str) -> Attempt:
         answer=result.answer,
         prompt=result.prompt,
         raw=result.raw,
+        pages=list(pages),
     )
 
 
 def failed(
-    digitizer: Digitizer, error: DigitizeError, at: datetime, hint: str
+    digitizer: Digitizer,
+    error: DigitizeError,
+    at: datetime,
+    hint: str,
+    pages: Sequence[str],
 ) -> Attempt:
     return Attempt(
         at=at,
@@ -54,4 +62,5 @@ def failed(
         error=str(error),
         prompt=error.prompt,
         raw=error.raw,
+        pages=list(pages),
     )

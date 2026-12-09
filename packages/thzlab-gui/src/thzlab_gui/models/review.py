@@ -4,12 +4,20 @@ already in the journal is edited alone, and saving it is all."""
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
+from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 from thzlab_core.application.errors import EntryNotFound
-from thzlab_core.domain.digitized import Attempt
-from thzlab_core.domain.entry import Entry, Status
+from thzlab_core.domain.digitized import (
+    Attempt,
+    DigitizedEntry,
+    ReadingNotes,
+    last_read,
+    notes,
+)
+from thzlab_core.domain.entry import Entry, EntrySummary, Status
 
 from thzlab_gui.models.digitizing import DigitizeQueue
 from thzlab_gui.models.journal import JournalModel
@@ -24,6 +32,7 @@ class ReviewModel(QObject):
     redigitize_failed = Signal(str)
     finished = Signal()  # nothing is left to review
     counted = Signal()  # drafts came while reviewing: the count changed
+    pages_changed = Signal()  # the entry's pages were moved or added
 
     def __init__(
         self,
@@ -38,6 +47,7 @@ class ReviewModel(QObject):
         self._drafts = True
         self.original: Entry | None = None
         self.entry: Entry | None = None
+        self._read: Attempt | None = None  # the model's last reading of its pages
         queue.proposed.connect(self._proposal_came)
         queue.failed.connect(self._failed)
         queue.digitized.connect(self._draft_came)
@@ -75,6 +85,36 @@ class ReviewModel(QObject):
             return None
         attempts = self._journal.journal.attempts(self.entry.id)
         return attempts[-1] if attempts else None
+
+    def found(self) -> tuple[DigitizedEntry, ...]:
+        """The entries the model found on this entry's photos the last time it read
+        them, one per date, in the order written; this entry is one of them."""
+        return tuple(self._read.answer.entries) if self._read is not None else ()
+
+    def notes(self) -> ReadingNotes:
+        """What the model's last reading tells of the entry and its pages now: a page
+        missing after them or before them, their order, a reading out of date."""
+        if self.entry is None:
+            return ReadingNotes()
+        return notes(self.entry, self._read)
+
+    @property
+    def may_join(self) -> bool:
+        """A photographed draft that begins before its first page (no date, or the
+        model found so): it goes on from another entry."""
+        entry = self.entry
+        return (
+            self._drafts
+            and entry is not None
+            and bool(entry.images)
+            and (entry.date is None or self.notes().begins_before)
+        )
+
+    def join_candidates(self) -> list[EntrySummary]:
+        """Entries the one under review may go on from, the likeliest first."""
+        if self.entry is None:
+            return []
+        return self._journal.journal.preceding(self.entry.id)
 
     def drafts_waiting(self) -> list[str]:
         return [hit.entry.id for hit in self._journal.journal.search(DRAFTS)]
@@ -144,6 +184,41 @@ class ReviewModel(QObject):
         self._journal.delete(current)
         self._next_after(current)
 
+    def move_page(self, index: int, to: int) -> None:
+        """The page at `index` moved to `to`: kept at once, as the pages are."""
+        if self.entry is not None:
+            self._pages_now(self._journal.move_page(self.entry.id, index, to).images)
+
+    def order_pages(self, images: Sequence[str]) -> None:
+        if self.entry is not None:
+            self._pages_now(self._journal.order_pages(self.entry.id, images).images)
+
+    def add_pages(self, paths: Iterable[Path]) -> int:
+        """Photos as the entry's last pages, then the pages read again; how many were
+        added (none of photos the journal has)."""
+        if self.entry is None:
+            return 0
+        added = self._journal.add_pages(self.entry.id, paths)
+        if added:
+            self._pages_now(self._journal.journal.entry(self.entry.id).images)
+            self.redigitize()
+        return added
+
+    def join(self, into: str) -> None:
+        """The entry under review goes on from `into`: its photos and text join it
+        (what a person changed is saved first), and `into`, a draft now, opens in its
+        place and is read again over all its pages."""
+        if self.entry is None:
+            return
+        current = self.entry.id
+        self.save()
+        self._journal.join(current, into)
+        place = self._order.index(current) if current in self._order else 0
+        self._order = [i for i in self._order if i not in (current, into)]
+        self._order.insert(place, into)
+        self._load(into)
+        self.redigitize()
+
     def redigitize(self, provider: str | None = None, hint: str = "") -> None:
         if self.entry is not None:
             self._queue.propose(self.entry.id, provider, hint)
@@ -154,11 +229,19 @@ class ReviewModel(QObject):
     def _load(self, entry_id: str | None) -> None:
         if entry_id is None:
             self.original = self.entry = None
+            self._read = None
             self.opened.emit()
             self.finished.emit()
             return
         self.original = self.entry = self._journal.journal.entry(entry_id)
+        self._read = last_read(self._journal.journal.attempts(entry_id))
         self.opened.emit()
+
+    def _pages_now(self, images: tuple[str, ...]) -> None:
+        """The pages as saved; what a person changed besides stays as it is."""
+        self.original = replace(self.original, images=images)
+        self.entry = replace(self.entry, images=images)
+        self.pages_changed.emit()
 
     def _next_after(self, entry_id: str) -> None:
         index = self._order.index(entry_id) if entry_id in self._order else 0
@@ -185,6 +268,7 @@ class ReviewModel(QObject):
 
     def _proposal_came(self, entry_id: str, entry: Entry) -> None:
         if self.entry is not None and entry_id == self.entry.id:
+            self._read = last_read(self._journal.journal.attempts(entry_id))
             self.edited.emit()
             self.proposed.emit(entry)
 

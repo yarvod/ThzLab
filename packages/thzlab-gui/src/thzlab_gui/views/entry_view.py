@@ -2,12 +2,13 @@
 attached to it, then its text as a document, its original pages, both side by side, or
 its reports.
 
-Folders and files dropped on it are attached; photos among them go to the inbox, as
-photos dropped anywhere in the window (a drop of photos alone passes on to the window).
+Folders and files dropped on it are attached; photos among them become its last pages
+(it is read again over all of them) or go to the inbox, as a person answers.
 """
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -17,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMessageBox,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -75,6 +77,51 @@ def banner_for(entry: Entry, waiting: bool) -> Banner | None:
     return BANNERS.get(entry.status)
 
 
+class Destination(enum.Enum):
+    """Where photos dropped on an entry go."""
+
+    PAGES = "pages"  # its last pages
+    INBOX = "inbox"
+
+
+def drop_hint(photos: list, others: list) -> str:
+    """What a drop on the entry will do, told while it is dragged over."""
+    parts = []
+    if others:
+        names = [path.name for path in others]
+        more = len(names) - NAMES_SHOWN
+        parts.append(
+            "прикрепить к записи: "
+            + ", ".join(names[:NAMES_SHOWN])
+            + (f" и ещё {more}" if more > 0 else "")
+        )
+    if photos:
+        parts.append(f"фото ({len(photos)}) — страницами записи или в инбокс")
+    return "Отпустите: " + "  ·  ".join(parts)
+
+
+def photos_destination(parent: QWidget, count: int, title: str) -> Destination | None:
+    """Asks where photos dropped on an entry go; None: nowhere."""
+    box = QMessageBox(
+        QMessageBox.Question,
+        "Фото на запись",
+        f"Фото: {count}. Добавить их страницами записи «{title}»?\n\n"
+        "Страницы встанут после её страниц, и запись прочтётся заново со всеми.\n"
+        "Новая дата на них станет отдельным черновиком.",
+        parent=parent,
+    )
+    pages = box.addButton("Страницами записи", QMessageBox.AcceptRole)
+    inbox = box.addButton("В инбокс", QMessageBox.ActionRole)
+    box.addButton(QMessageBox.Cancel)
+    box.setDefaultButton(pages)
+    box.exec()
+    if box.clickedButton() is pages:
+        return Destination.PAGES
+    if box.clickedButton() is inbox:
+        return Destination.INBOX
+    return None
+
+
 class EntryView(QWidget):
     token_clicked = Signal(str)
     edit_requested = Signal(str)
@@ -83,7 +130,11 @@ class EntryView(QWidget):
     redigitize_requested = Signal(str)
     delete_requested = Signal(str)
     attempts_requested = Signal(str)  # what the model was told and answered
-    photos_dropped = Signal(list)  # Paths of photos dropped with what was attached
+    photos_dropped = Signal(list)  # Paths of photos dropped on it, for the inbox
+    pages_dropped = Signal(str, list)  # entry id, Paths of photos to be its pages
+    # Photos dropped: asked where they go once the drop is over (queued), since the
+    # program they were dragged from waits for the drop to end (Explorer stands still)
+    _photos_landed = Signal(object, list)  # the Entry, Paths
 
     def __init__(
         self,
@@ -169,6 +220,8 @@ class EntryView(QWidget):
         side.setSizes([500, 500])
         for viewer in (self._original, self._side_original):
             thumbnails.ready.connect(viewer.picture_ready)
+            viewer.set_movable(True)
+            viewer.moved.connect(self._move_page)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(self._text, "Текст")
@@ -177,6 +230,7 @@ class EntryView(QWidget):
         self.reports = ReportView()
         self.tabs.addTab(self.reports, "Отчёты")
         self.setAcceptDrops(True)
+        self._photos_landed.connect(self._place_photos, Qt.QueuedConnection)
         for view in (
             self._text,
             self._side_text,
@@ -246,18 +300,11 @@ class EntryView(QWidget):
 
     def dragEnterEvent(self, event) -> None:
         photos, others = self._sorted(event)
-        if not others:
-            event.ignore()  # photos alone, or nothing to attach to: the window's
+        if not photos and not others:
+            event.ignore()  # no entry shown: the window's
             return
         event.acceptProposedAction()
-        names = [path.name for path in others]
-        shown = ", ".join(names[:NAMES_SHOWN])
-        more = len(names) - NAMES_SHOWN
-        self.drop_hint.setText(
-            f"Отпустите, чтобы прикрепить к записи: {shown}"
-            + (f" и ещё {more}" if more > 0 else "")
-            + (f"  ·  фото — в инбокс: {len(photos)}" if photos else "")
-        )
+        self.drop_hint.setText(drop_hint(photos, others))
         self.drop_hint.show()
 
     def dragMoveEvent(self, event) -> None:
@@ -269,12 +316,27 @@ class EntryView(QWidget):
     def dropEvent(self, event) -> None:
         self.drop_hint.hide()
         photos, others = self._sorted(event)
-        if not others:
+        if not photos and not others:
             event.ignore()
             return
-        self.attachments.attach(others)
         event.acceptProposedAction()
+        entry = self.entry
+        if others:
+            self.attachments.attach(others)
         if photos:
+            self._photos_landed.emit(entry, photos)
+
+    def _move_page(self, index: int, to: int) -> None:
+        """A page moved earlier or later; read the entry again to have the model read
+        them so."""
+        if self.entry is not None:
+            self._journal.move_page(self.entry.id, index, to)
+
+    def _place_photos(self, entry: Entry, photos: list) -> None:
+        where = photos_destination(self, len(photos), entry.title or "Без названия")
+        if where is Destination.PAGES:
+            self.pages_dropped.emit(entry.id, photos)
+        elif where is Destination.INBOX:
             self.photos_dropped.emit(photos)
 
     def _sorted(self, event) -> tuple[list, list]:

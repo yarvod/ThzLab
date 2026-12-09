@@ -57,6 +57,11 @@ def short_date(day: date) -> str:
     return f"{day.day} {MONTHS[day.month - 1][:3]} {day.year}"
 
 
+def long_date(day: date) -> str:
+    """A date in full, the month by name: a day and a month read swapped show."""
+    return f"{day.day} {MONTHS[day.month - 1]} {day.year}"
+
+
 class EntryListModel(QAbstractListModel):
     refreshed = Signal()
 

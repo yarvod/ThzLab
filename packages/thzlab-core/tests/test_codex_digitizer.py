@@ -65,9 +65,11 @@ def test_codex_reads_the_pages_in_a_read_only_session(tmp_path):
     ]
     assert sent[2]["params"]["configId"] == "mode"
     assert sent[2]["params"]["value"] == "read-only"
-    words, *images = sent[3]["params"]["prompt"]
+    words, *photos = sent[3]["params"]["prompt"]
     assert "JSON schema" in words["text"]
     assert "A hint from the person: IV при 4 K" in words["text"]
+    assert [p["text"] for p in photos[0::2]] == ["Photo 1:", "Photo 2:"]
+    images = photos[1::2]
     assert [i["mimeType"] for i in images] == ["image/jpeg", "image/jpeg"]
     assert [base64.b64decode(i["data"]) for i in images] == PAGES
 

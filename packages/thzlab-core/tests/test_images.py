@@ -18,6 +18,17 @@ def test_taken_at_from_exif_else_the_file(tmp_path, photo):
     assert images.describe(plain).taken_at.date() == datetime.now().date()
 
 
+def test_without_exif_the_name_tells_when_it_was_taken(tmp_path, photo):
+    """Messengers drop a photo's EXIF and name it by its time."""
+    images = PillowImages(tmp_path / "cache")
+    sent = photo("photo_2026-12-08_14-30-12.jpg")
+    assert (
+        images.describe(sent).taken_at == datetime(2026, 12, 8, 14, 30, 12).astimezone()
+    )
+    named = photo("IMG_20250101_000000.jpg", TAKEN)
+    assert images.describe(named).taken_at == TAKEN  # EXIF first
+
+
 def test_hashes_are_remembered_until_the_file_changes(tmp_path, photo):
     path = photo("a.jpg", TAKEN)
     images = PillowImages(tmp_path / "cache")

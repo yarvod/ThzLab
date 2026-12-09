@@ -71,6 +71,8 @@ QPushButton[chip="true"] {{
     padding: 1px 8px; min-height: 16px; color: {TEXT};
 }}
 QPushButton[chip="true"]:hover {{ border-color: {ACCENT}; color: {ACCENT}; }}
+QToolButton[date] {{ font-size: 11pt; font-weight: bold; color: {TEXT}; }}
+QToolButton[date="none"] {{ color: {DOUBT_TEXT}; }}
 QToolButton[attachment] {{
     background: {ALTERNATE}; border: 1px solid {BORDER}; border-radius: 10px;
     padding: 1px 20px 1px 6px; min-height: 16px; color: {TEXT};

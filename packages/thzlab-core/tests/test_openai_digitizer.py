@@ -112,13 +112,14 @@ def test_pages_go_as_images_and_the_answer_is_held_to_the_schema(api):
         "⟦?text⟧" in system["content"]
         and "Vb — напряжение смещения" in system["content"]
     )
-    text, *images = user["content"]
+    text, *photos = user["content"]
     assert (
         "sis, iv" in text["text"]
         and "only among" in text["text"]
         and "две колонки" in text["text"]
     )
-    urls = [image["image_url"]["url"] for image in images]
+    assert [part["text"] for part in photos[0::2]] == ["Photo 1:", "Photo 2:"]
+    urls = [image["image_url"]["url"] for image in photos[1::2]]
     assert urls == [
         "data:image/jpeg;base64," + base64.b64encode(page).decode()
         for page in (b"page-one", b"page-two")

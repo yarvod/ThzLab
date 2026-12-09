@@ -22,6 +22,7 @@ import requests
 from PIL import Image
 
 from thzlab_core.adapters.prompting import (
+    caption,
     schema_in_prompt,
     shown,
     system_text,
@@ -68,7 +69,8 @@ class OpenAIDigitizer:
         system = system_text(context)
         user = told(context, len(pages))
         content = [{"type": "text", "text": user}]
-        content += [_image(page) for page in pages]
+        for number, page in enumerate(pages, 1):
+            content += [{"type": "text", "text": caption(number)}, _image(page)]
         log.info(
             "%s @ %s: %d page(s), %d KB",
             self.model,

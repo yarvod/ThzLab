@@ -4,7 +4,7 @@ reviewed beside them, accepted, found; the sidebar, the tables, the settings."""
 import csv
 import shutil
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 from PIL import Image
@@ -15,6 +15,7 @@ from PySide6.QtPdf import QPdfDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from thzlab_core.adapters.config import program_log_file
+from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.application.providers import CODEX_COMMAND
 from thzlab_core.application.providers import Kind as ProviderKind
 from thzlab_core.compose import open_providers
@@ -28,6 +29,7 @@ from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
 from thzlab_gui.screens import Screen
+from thzlab_gui.views import entry_view, review_view
 from thzlab_gui.views.entry_view import REPORTS_TAB
 from thzlab_gui.widgets.image_viewer import ImageViewer
 from thzlab_gui.widgets.html_view import TextView
@@ -336,6 +338,39 @@ def test_the_models_answers_open_from_the_entry_and_the_review(window, photo):
     dialog.reject()
 
 
+def test_the_review_says_the_drafts_date_and_which_entry_of_its_photos_it_is(
+    window, journal, photo, monkeypatch
+):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    digitized(window, photo, count=1)
+    window.sidebar.open_place("review")
+    review = window.review_view
+    assert review.model.count == 2
+    shown = {}
+    for _ in range(2):  # the drafts in either order; the second stays open
+        if shown:
+            review.accept_button.click()
+        shown[review.model.entry.date] = (
+            review._date.text(),
+            review._found.text(),
+            review._found.toolTip(),
+        )
+
+    first, second = shown[date(2026, 12, 8)], shown[date(2026, 12, 9)]
+    assert first[:2] == ("8 декабря 2026", "1 из 2 на этих фото")
+    assert second[:2] == ("9 декабря 2026", "2 из 2 на этих фото")
+    assert "▸ 9 декабря 2026 — Охлаждение криостата" in second[2]
+    assert "    8 декабря 2026 — IV-кривые смесителя №4" in second[2]
+
+    review.metadata.date.setText("")
+    review.metadata.date.textEdited.emit("")
+    assert review._date.text() == "без даты"
+    assert review._date.property("date") == "none"
+    assert review._found.text() == "записей на этих фото: 2"
+    review._date.click()
+    assert review.tabs.currentWidget() is review.metadata
+
+
 def pdf(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (120, 80), "white").save(path, "PDF")
@@ -433,7 +468,9 @@ def dropped(target, mime) -> None:
     QApplication.sendEvent(target, drop)
 
 
-def test_folders_and_files_dropped_on_an_entry_are_attached(window, tmp_path, photo):
+def test_folders_and_files_dropped_on_an_entry_are_attached(
+    window, tmp_path, photo, monkeypatch
+):
     folder = tmp_path / "IV_4K"
     folder.mkdir()
     (folder / "plot.png").write_bytes(b"")  # a folder of pictures is still a folder
@@ -449,8 +486,11 @@ def test_folders_and_files_dropped_on_an_entry_are_attached(window, tmp_path, ph
     mime = dragged(text, [folder, report, data, page])
     assert not view.drop_hint.isHidden()
     assert view.drop_hint.text() == (
-        "Отпустите, чтобы прикрепить к записи: IV_4K, report.pdf, 1_iv.csv"
-        "  ·  фото — в инбокс: 1"
+        "Отпустите: прикрепить к записи: IV_4K, report.pdf, 1_iv.csv"
+        "  ·  фото (1) — страницами записи или в инбокс"
+    )
+    monkeypatch.setattr(
+        entry_view, "photos_destination", lambda *a: entry_view.Destination.INBOX
     )
     dropped(text, mime)
 
@@ -460,7 +500,7 @@ def test_folders_and_files_dropped_on_an_entry_are_attached(window, tmp_path, ph
         "report.pdf",
         "1_iv.csv",
     ]
-    assert window.inbox.count == 1  # the photo, as anywhere in the window
+    wait_until(lambda: window.inbox.count == 1)  # the photo, as answered
     assert window.screen is Screen.INBOX
 
     # The original pages and the reports pass drops on to the entry as well
@@ -475,19 +515,169 @@ def test_folders_and_files_dropped_on_an_entry_are_attached(window, tmp_path, ph
         view.dragLeaveEvent(None)
 
 
-def test_photos_alone_dropped_on_an_entry_go_to_the_inbox(window, photo):
+def test_photos_dropped_on_an_entry_go_where_a_person_says(window, photo, monkeypatch):
     entry = window.journal.new_entry("IV", "## IV")
     window.entry_list.select(entry.id)
     view = window.entry_view
     page = photo("page.jpg", datetime(2026, 12, 8, 14, 30))
     text = view._text.viewport()
+    answers = [None, entry_view.Destination.INBOX]
+    asked = []
+    monkeypatch.setattr(
+        entry_view,
+        "photos_destination",
+        lambda *a: asked.append(a) or answers[len(asked) - 1],
+    )
 
-    mime = dragged(text, [page])  # the window takes it, not the entry
-    assert view.drop_hint.isHidden()
+    mime = dragged(text, [page])
+    assert view.drop_hint.text() == (
+        "Отпустите: фото (1) — страницами записи или в инбокс"
+    )
     dropped(text, mime)
+    assert asked == []  # asked once the drop is over
+    wait_until(lambda: len(asked) == 1)  # nowhere
+    assert window.inbox.count == 0
+    dropped(text, dragged(text, [page]))
+    wait_until(lambda: len(asked) == 2)
 
     assert window.inbox.count == 1
-    assert window.journal.journal.entry(entry.id).attachments == ()
+    current = window.journal.journal.entry(entry.id)
+    assert current.attachments == () and current.images == ()
+
+
+def test_photos_dropped_on_an_entry_become_its_pages_read_again(
+    window, journal, photo, monkeypatch
+):
+    """A page photographed later joins the entry, which is read again over all its
+    pages; a date beginning on the new page becomes a draft of its own."""
+    digitized(window, photo, count=1)
+    (draft,) = window.entries.entry_ids()
+    window.show_screen(Screen.ENTRIES)
+    window.entry_list.select(draft)
+    view = window.entry_view
+    later = photo("later.jpg", datetime(2026, 12, 9, 10, 0))
+    monkeypatch.setattr(
+        entry_view, "photos_destination", lambda *a: entry_view.Destination.PAGES
+    )
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    shown = []
+    monkeypatch.setattr(
+        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 1
+    )
+
+    dropped(view._text.viewport(), dragged(view._text.viewport(), [later]))
+    wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
+
+    entry = journal.entry(draft)
+    assert entry.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert window.inbox.count == 0
+    assert window.screen is Screen.REVIEW and window.review.entry.id == draft
+    assert len(shown) == 1  # the proposal over both pages
+    assert window.review.count == 2  # the new date's draft joined the review
+    dates = {journal.entry(i).date for i in window.entries.entry_ids()}
+    assert dates == {date(2026, 12, 8), date(2026, 12, 9)}
+
+
+def test_a_draft_with_no_date_joins_the_entry_it_goes_on_from(
+    window, journal, photo, monkeypatch
+):
+    whole = journal.create_entry(
+        journal.add_to_inbox([photo("a.jpg", datetime(2026, 12, 8, 14, 30))])
+    )
+    journal.digitize(whole.id)
+    part = journal.create_entry(
+        journal.add_to_inbox([photo("b.jpg", datetime(2026, 12, 8, 14, 32))])
+    )
+    (part,) = journal.digitize(part.id)
+    journal.save(replace(part, date=None, body="продолжение\n"))
+    window.journal.sync()
+    window.review.open_drafts(part.id)
+    window.show_screen(Screen.REVIEW)
+    review = window.review_view
+    assert review._join.isVisible()
+    review._fill_join()
+    (action,) = [a for a in review._join_menu.actions() if a.text().startswith("8")]
+    assert action.text() == "8 декабря 2026 — IV-кривые смесителя №4"
+    shown = []
+    monkeypatch.setattr(
+        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
+    )
+
+    action.trigger()
+    wait_until(lambda: window.queue.pending == 0)
+
+    assert review.model.entry.id == whole.id
+    joined = journal.entry(whole.id)
+    assert joined.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert joined.body.endswith("\n\nпродолжение\n")
+    assert len(shown) == 1  # read again over both pages, kept as it is
+    assert window.entries.entry_ids() == [whole.id]
+    assert not review._join.isVisible()  # it has a date
+
+
+class Shuffled(SimulatedDigitizer):
+    """The model finds the photos given the other way round, the entry cut off."""
+
+    def digitize(self, pages, context):
+        result = super().digitize(pages, context)
+        result.answer.page_order = list(range(len(pages), 0, -1))
+        for read in result.answer.entries:
+            read.goes_on = True
+        return result
+
+
+def test_the_review_tells_what_the_model_found_of_the_pages(
+    window, journal, photo, monkeypatch
+):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: Shuffled())
+    digitized(window, photo)
+    window.sidebar.open_place("review")
+    review = window.review_view
+    assert [n.kind for n in review.notes.shown] == ["order", "goes_on"]
+    assert "2, 1" in review.notes.shown[0].text
+
+    review.notes.buttons["order"].click()
+
+    entry_id = review.model.entry.id
+    assert journal.entry(entry_id).images == ("pages/p2.jpg", "pages/p1.jpg")
+    assert review.model.entry.images == ("pages/p2.jpg", "pages/p1.jpg")
+    assert not review.model.dirty  # the order is kept at once, as the pages are
+    assert [n.kind for n in review.notes.shown] == ["goes_on"]
+
+    # The page that was missing, then read again with the others
+    later = photo("later.jpg", datetime(2026, 12, 8, 15, 0))
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileNames", lambda *a, **k: ([str(later)], "")
+    )
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer())
+    shown = []
+    monkeypatch.setattr(
+        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
+    )
+    review.notes.buttons["goes_on"].click()
+    assert review.notes.shown[0].kind == "stale"  # added since the reading
+    wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
+
+    assert journal.entry(entry_id).images[-1] == "pages/p3.jpg"
+    assert review.pages._pages[-1].name == "p3.jpg"
+    assert review.notes.shown == []  # read again over all three, in order
+
+
+def test_a_page_moved_earlier_or_later(window, journal, photo):
+    digitized(window, photo)
+    (entry_id,) = window.entries.entry_ids()
+    window.show_screen(Screen.ENTRIES)
+    window.entry_list.select(entry_id)
+    viewer = window.entry_view._original
+    viewer.show_page(1)
+    assert not viewer._later.isEnabled()
+
+    viewer._earlier.click()
+
+    assert journal.entry(entry_id).images == ("pages/p2.jpg", "pages/p1.jpg")
+    wait_until(lambda: viewer._pages[0].name == "p2.jpg")
+    assert viewer._current == 0  # the page moved stays shown
+    assert not viewer._earlier.isEnabled() and viewer._later.isEnabled()
 
 
 def test_deleting_an_entry_asks_and_moves_it_to_the_trash(window, journal, monkeypatch):

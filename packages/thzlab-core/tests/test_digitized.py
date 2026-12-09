@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 import msgspec
@@ -6,12 +7,16 @@ import pytest
 
 from thzlab_core.domain.digitized import (
     AnswerError,
+    Attempt,
     DigitizeContext,
     Digitized,
     DigitizedEntry,
     DoubtNote,
+    ReadingNotes,
     apply,
     decode,
+    found_order,
+    notes,
     page_date,
     pick,
     schema,
@@ -124,3 +129,70 @@ def test_an_entry_read_again_is_the_one_of_its_date():
     )
     assert pick(found, entry) is later
     assert pick(found, Entry(id="x", created=NOW, updated=NOW)) is first
+
+
+def test_answers_kept_before_the_page_notes_still_read():
+    """`digitized.json` keeps every answer: those without `page_order`, `begins_before`
+    and `goes_on` read as the order given, nothing cut."""
+    kept = {
+        "at": NOW.isoformat(),
+        "model": "m",
+        "server": "s",
+        "answer": {
+            "entries": [
+                {
+                    "title": "IV",
+                    "date": None,
+                    "tags": [],
+                    "summary": "",
+                    "markdown": "x",
+                    "doubts": [],
+                }
+            ]
+        },
+    }
+    attempt = msgspec.json.decode(json.dumps(kept), type=Attempt)
+    assert attempt.answer.page_order == [] and attempt.pages == []
+    assert not attempt.answer.entries[0].goes_on
+    assert '"default"' not in json.dumps(schema())  # strict output takes none
+
+
+def test_the_pages_in_the_order_the_model_found():
+    pages = ("pages/p1.jpg", "pages/p2.jpg", "pages/p3.jpg")
+    found = answer()
+    assert found_order(found, pages) == pages  # none given
+    found.page_order = [2, 1, 3]
+    assert found_order(found, pages) == ("pages/p2.jpg", "pages/p1.jpg", "pages/p3.jpg")
+    found.page_order = [2, 2, 3]  # not each page once: the order given
+    assert found_order(found, pages) == pages
+
+
+def attempt_of(found: Digitized, pages) -> Attempt:
+    return Attempt(at=NOW, model="m", server="s", answer=found, pages=list(pages))
+
+
+def test_what_the_model_said_holds_for_the_pages_it_read():
+    first = read(date=None, begins_before=True)
+    last = read(title="Позже", date="2026-12-09", goes_on=True)
+    found = Digitized(entries=[first, last], page_order=[2, 1])
+    given = ("pages/p1.jpg", "pages/p2.jpg")
+    entry = Entry(
+        id="x", created=NOW, updated=NOW, date=date(2026, 12, 9), images=given
+    )
+    attempt = attempt_of(found, given)
+
+    assert notes(entry, None) == ReadingNotes()
+    said = notes(entry, attempt)
+    assert said.goes_on and not said.begins_before
+    assert said.order == ("pages/p2.jpg", "pages/p1.jpg") and not said.stale
+    assert notes(replace(entry, date=None), attempt).begins_before
+    # Put in the order the model found: nothing more to tell of the order
+    ordered = replace(entry, images=("pages/p2.jpg", "pages/p1.jpg"))
+    assert notes(ordered, attempt).order is None
+    # A page added since the reading: read again
+    added = replace(entry, images=(*given, "pages/p3.jpg"))
+    assert notes(added, attempt) == ReadingNotes(stale=True)
+    # Moved otherwise than the model found: read again
+    found.page_order = [1, 2]
+    moved = notes(ordered, attempt)
+    assert moved.stale and moved.order is None

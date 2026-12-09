@@ -1,5 +1,6 @@
 """Photographed pages to read: zoom with the wheel around the cursor, drag to move,
-Fit, 1:1, turn by a quarter, and a strip of the pages to go from one to another."""
+Fit, 1:1, turn by a quarter, a strip of the pages to go from one to another, and
+(where the pages may be put in another order) the page shown moved earlier or later."""
 
 from __future__ import annotations
 
@@ -111,7 +112,11 @@ class ImageViewer(QGraphicsView):
 
 class PageViewer(QWidget):
     """The pages of an entry: the viewer, its tools and the strip of pages. Pictures come
-    from `picture(path, size)`, which may answer later through `picture_ready`."""
+    from `picture(path, size)`, which may answer later through `picture_ready`. Movable,
+    it asks to move the page shown (`moved`: from, to); whoever owns the pages moves
+    them and shows them again."""
+
+    moved = Signal(int, int)
 
     def __init__(
         self,
@@ -124,6 +129,7 @@ class PageViewer(QWidget):
         self._page_size = page_size
         self._pages: list = []
         self._current = 0
+        self._movable = False
         self.viewer = ImageViewer()
         self._zoom_label = QLabel("")
         self._zoom_label.setProperty("role", "muted")
@@ -168,6 +174,14 @@ class PageViewer(QWidget):
         tools.addWidget(fit)
         tools.addWidget(actual)
         tools.addStretch(1)
+        self._earlier = _tool(
+            "arrow-left-bold-outline", "Страницу раньше", lambda: self._move(-1)
+        )
+        self._later = _tool(
+            "arrow-right-bold-outline", "Страницу позже", lambda: self._move(1)
+        )
+        tools.addWidget(self._earlier)
+        tools.addWidget(self._later)
         self._page_label = QLabel("")
         self._page_label.setProperty("role", "muted")
         tools.addWidget(self._page_label)
@@ -183,6 +197,7 @@ class PageViewer(QWidget):
         layout.addWidget(bar)
         layout.addWidget(self._strip)
         self._show_empty(True)
+        self._show_moves()
 
     @property
     def pages(self) -> list:
@@ -192,10 +207,20 @@ class PageViewer(QWidget):
     def current(self) -> int:
         return self._current
 
+    def set_movable(self, movable: bool) -> None:
+        self._movable = movable
+        self._show_moves()
+
     def set_pages(self, pages: Sequence) -> None:
+        """Show these pages; the page shown stays shown when it is among them."""
         pages = list(pages)
         if pages == self._pages:
             return
+        shown = (
+            self._pages[self._current]
+            if 0 <= self._current < len(self._pages)
+            else None
+        )
         self._pages = pages
         self._strip.blockSignals(True)
         self._strip.clear()
@@ -208,7 +233,7 @@ class PageViewer(QWidget):
         self._show_empty(not pages)
         self._refresh_strip()
         self._current = -1
-        self.show_page(0 if pages else -1)
+        self.show_page(pages.index(shown) if shown in pages else (0 if pages else -1))
 
     def show_page(self, index: int) -> None:
         if index == self._current or index >= len(self._pages):
@@ -217,10 +242,12 @@ class PageViewer(QWidget):
         if index < 0:
             self.viewer.set_image(None)
             self._page_label.setText("")
+            self._show_moves()
             return
         self._strip.setCurrentRow(index)
         self._page_label.setText(f"страница {index + 1} из {len(self._pages)}")
         self.viewer.set_image(self._picture(self._pages[index], self._page_size))
+        self._show_moves()
 
     def picture_ready(self, key) -> None:
         """A picture asked for earlier is made: show it where it belongs."""
@@ -236,6 +263,18 @@ class PageViewer(QWidget):
             image = self._picture(page, STRIP_ICON) if len(self._pages) > 1 else None
             if image is not None:
                 self._strip.item(i).setIcon(QIcon(QPixmap.fromImage(image)))
+
+    def _move(self, step: int) -> None:
+        to = self._current + step
+        if self._movable and 0 <= self._current and 0 <= to < len(self._pages):
+            self.moved.emit(self._current, to)
+
+    def _show_moves(self) -> None:
+        shown = self._movable and len(self._pages) > 1
+        for button in (self._earlier, self._later):
+            button.setVisible(shown)
+        self._earlier.setEnabled(self._current > 0)
+        self._later.setEnabled(0 <= self._current < len(self._pages) - 1)
 
     def _show_empty(self, empty: bool) -> None:
         self.viewer.setVisible(not empty)

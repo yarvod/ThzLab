@@ -1,15 +1,20 @@
 """The review, the main screen: the photographed pages on the left, what the model read on
 the right to correct — its doubts lit, F8 to the next — and the metadata it filled in.
-Accept (Ctrl+Enter) keeps the entry and opens the next draft."""
+Above them, what the model found of the pages: one missing after them or before them,
+another order of them, a reading out of date. Accept (Ctrl+Enter) keeps the entry and
+opens the next draft."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
+    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
@@ -26,9 +31,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from thzlab_core.domain.digitized import DigitizedEntry, ReadingNotes, page_date
 from thzlab_core.domain.entry import Entry, normalize_label
 
 from thzlab_gui import settings, theme
+from thzlab_gui.models.entries import long_date
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.navigation import NavigationModel
 from thzlab_gui.models.review import ReviewModel
@@ -36,10 +43,60 @@ from thzlab_gui.models.thumbnails import PAGE_SIZE, Thumbnails
 from thzlab_gui.render import mermaid_script, render
 from thzlab_gui.views.proposal import ProposalDialog
 from thzlab_gui.widgets.chips import ChipInput
+from thzlab_gui.widgets.drops import PHOTOS
 from thzlab_gui.widgets.image_viewer import PageViewer
 from thzlab_gui.widgets.markdown_editor import MarkdownEditor
 
 SPLITTER = "review"
+NO_DATE = "без даты"
+DATE_TIP = "Дата, написанная на странице. Поправить — на вкладке «Метаданные»."
+NO_DATE_TIP = (
+    "Модель не нашла даты этой записи. Текст в начале фото до первой даты — обычно\n"
+    "продолжение записи с предыдущей страницы: «Присоединить к…» внизу добавит его к ней.\n"
+    "Дату можно и вписать на вкладке «Метаданные»."
+)
+JOIN_TIP = (
+    "Продолжение другой записи: фото и текст этого черновика добавятся к ней,\n"
+    "она прочтётся заново со всеми страницами, а черновик уйдёт в корзину журнала."
+)
+NO_CANDIDATES = "Нет записей, снятых в те же дни"
+STALE = (
+    "Страницы менялись после того, как модель их прочла (добавлены или переставлены): "
+    "распознайте заново, чтобы она прочла их все по порядку."
+)
+BEGINS_BEFORE = "Начало этой записи — на странице раньше этих фото."
+GOES_ON = "Запись обрывается на последнем фото: похоже, нужна следующая страница."
+
+
+@dataclass(frozen=True)
+class Note:
+    """One thing the model found of the pages, and the button that sees to it."""
+
+    kind: str  # which of the view's actions the button does
+    text: str
+    action: str
+
+
+def notes_for(entry: Entry, said: ReadingNotes, may_join: bool) -> list[Note]:
+    """What to tell a person of the model's last reading, the most pressing first."""
+    found = []
+    if said.stale:
+        found.append(Note("stale", STALE, "Распознать заново"))
+    if said.order:
+        numbers = ", ".join(str(entry.images.index(page) + 1) for page in said.order)
+        found.append(
+            Note(
+                "order",
+                f"Модель считает, что страницы идут так: {numbers}; "
+                "текст она прочла в этом порядке.",
+                "Переставить",
+            )
+        )
+    if said.begins_before and may_join:
+        found.append(Note("begins_before", BEGINS_BEFORE, "Присоединить к…"))
+    if said.goes_on:
+        found.append(Note("goes_on", GOES_ON, "Добавить страницы…"))
+    return found
 
 
 def parse_date(text: str) -> date | None | bool:
@@ -51,6 +108,31 @@ def parse_date(text: str) -> date | None | bool:
         return date.fromisoformat(text)
     except ValueError:
         return False
+
+
+def date_text(day: date | None) -> str:
+    return long_date(day) if day else NO_DATE
+
+
+def found_text(entry: Entry, found: Sequence[DigitizedEntry]) -> tuple[str, str]:
+    """Which of the entries found on the same photos this one is, and all of them by
+    date, for its tooltip; nothing when the photos held this one alone."""
+    if len(found) < 2:
+        return "", ""
+    place = None
+    lines = ["На этих фото модель нашла записи:"]
+    for number, read in enumerate(found, 1):
+        day = page_date(read.date)
+        this = place is None and day == entry.date
+        if this:
+            place = number
+        lines.append(f"{'▸' if this else '   '} {date_text(day)} — {read.title}")
+    label = (
+        f"{place} из {len(found)} на этих фото"
+        if place
+        else f"записей на этих фото: {len(found)}"
+    )
+    return label, "\n".join(lines)
 
 
 class _Metadata(QWidget):
@@ -104,6 +186,44 @@ class _Metadata(QWidget):
         theme.repolish(field)
 
 
+class _Notes(QWidget):
+    """What the model found of the pages, a row each with its button."""
+
+    acted = Signal(str)  # the note's kind
+
+    def __init__(self):
+        super().__init__()
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(12, 8, 12, 0)
+        self._layout.setSpacing(6)
+        self.shown: list[Note] = []
+        self.buttons: dict[str, QPushButton] = {}
+        self.hide()
+
+    def show_notes(self, notes: list[Note]) -> None:
+        if notes == self.shown:
+            return
+        while self._layout.count():
+            row = self._layout.takeAt(0).widget()
+            row.hide()
+            row.deleteLater()
+        self.shown, self.buttons = notes, {}
+        for note in notes:
+            label = QLabel(note.text)
+            label.setWordWrap(True)
+            label.setProperty("banner", "draft")
+            button = QPushButton(note.action)
+            button.clicked.connect(lambda _=False, k=note.kind: self.acted.emit(k))
+            row = QWidget()
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            line.addWidget(label, 1)
+            line.addWidget(button)
+            self._layout.addWidget(row)
+            self.buttons[note.kind] = button
+        self.setVisible(bool(notes))
+
+
 class ReviewView(QWidget):
     back_requested = Signal()
     attempts_requested = Signal(str)  # what the model was told and answered
@@ -122,12 +242,21 @@ class ReviewView(QWidget):
         self.model = model
         self._journal = journal
         self._providers = providers
+        self._found_entries: tuple[DigitizedEntry, ...] = ()
 
         back = QPushButton(theme.icon("arrow-left"), "Назад")
         back.setProperty("flat", "true")
         back.clicked.connect(self.leave)
         self._position = QLabel()
         self._position.setProperty("role", "heading")
+        self._date = QToolButton()
+        self._date.setAutoRaise(True)
+        self._date.setIcon(theme.icon("calendar-month-outline"))
+        self._date.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self._date.setProperty("date", "set")
+        self._date.clicked.connect(self._date_clicked)
+        self._found = QLabel()
+        self._found.setProperty("role", "muted")
         self._name = QLabel()
         self._name.setProperty("role", "muted")
         self._attempt = QToolButton()
@@ -142,6 +271,9 @@ class ReviewView(QWidget):
         top.addSpacing(8)
         top.addWidget(self._position)
         top.addSpacing(10)
+        top.addWidget(self._date)
+        top.addWidget(self._found)
+        top.addSpacing(10)
         top.addWidget(self._name, 1)
         top.addWidget(self._attempt)
         top_bar = QWidget()
@@ -149,7 +281,17 @@ class ReviewView(QWidget):
         top_bar.setLayout(top)
 
         self.pages = PageViewer(thumbnails.image, PAGE_SIZE)
+        self.pages.set_movable(True)
+        self.pages.moved.connect(model.move_page)
         thumbnails.ready.connect(self.pages.picture_ready)
+        self.notes = _Notes()
+        self._note_actions = {
+            "stale": lambda: self.model.redigitize(),
+            "order": lambda: self.model.order_pages(self.model.notes().order),
+            "begins_before": lambda: self._join.showMenu(),
+            "goes_on": self._add_pages,
+        }
+        self.notes.acted.connect(lambda kind: self._note_actions[kind]())
         self.editor = MarkdownEditor()
         self.editor.edited.connect(self._body_edited)
         self._preview = html_view()
@@ -199,6 +341,12 @@ class ReviewView(QWidget):
         self._redigitize_menu = QMenu(self)
         self._redigitize_menu.aboutToShow.connect(self._fill_redigitize)
         self._redigitize.setMenu(self._redigitize_menu)
+        self._join = QPushButton(theme.icon("link-variant"), "Присоединить к…")
+        self._join.setProperty("menu", "true")
+        self._join.setToolTip(JOIN_TIP)
+        self._join_menu = QMenu(self)
+        self._join_menu.aboutToShow.connect(self._fill_join)
+        self._join.setMenu(self._join_menu)
         trash = QPushButton(theme.icon("trash-can-outline"), "В корзину")
         trash.clicked.connect(self._trash)
         self._waiting = QLabel("Модель читает страницы заново…")
@@ -212,6 +360,7 @@ class ReviewView(QWidget):
         bottom = QHBoxLayout()
         bottom.setContentsMargins(12, 8, 12, 8)
         bottom.addWidget(self._redigitize)
+        bottom.addWidget(self._join)
         bottom.addWidget(trash)
         bottom.addSpacing(10)
         bottom.addWidget(self._waiting)
@@ -227,6 +376,7 @@ class ReviewView(QWidget):
         work_layout.setContentsMargins(0, 0, 0, 0)
         work_layout.setSpacing(0)
         work_layout.addWidget(top_bar)
+        work_layout.addWidget(self.notes)
         work_layout.addWidget(self._splitter, 1)
         work_layout.addWidget(bottom_bar)
         done = QWidget()
@@ -270,6 +420,7 @@ class ReviewView(QWidget):
         model.edited.connect(self._edited)
         model.proposed.connect(self._proposed)
         model.redigitize_failed.connect(self._redigitize_failed)
+        model.pages_changed.connect(self._pages_changed)
         self._opened()
 
     def leave(self) -> None:
@@ -297,13 +448,8 @@ class ReviewView(QWidget):
             "✓ Принять  Ctrl+↵" if self.model.drafts else "✓ Сохранить  Ctrl+↵"
         )
         self._save.setVisible(self.model.drafts)
-        attempt = self.model.attempt()
-        self._attempt.setText(_attempt_text(attempt) if attempt else "")
-        self._attempt.setVisible(attempt is not None)
-        self.pages.set_pages(
-            [self._journal.journal.page_path(entry.id, i) for i in entry.images]
-        )
-        self._redigitize.setEnabled(bool(entry.images))
+        self._show_attempt()
+        self._show_pages(entry)
         self.editor.set_text(entry.body)
         self.metadata.fill(entry)
         self.tabs.setCurrentIndex(0)
@@ -311,6 +457,13 @@ class ReviewView(QWidget):
         self.editor.setFocus()
         if self.editor.doubt_count():
             self.editor.next_doubt()
+
+    def _show_attempt(self) -> None:
+        """The model's last reading of the pages, and the entries it found on them."""
+        attempt = self.model.attempt()
+        self._attempt.setText(_attempt_text(attempt) if attempt else "")
+        self._attempt.setVisible(attempt is not None)
+        self._found_entries = self.model.found()
 
     def _attempts_clicked(self) -> None:
         if self.model.entry is not None:
@@ -328,12 +481,34 @@ class ReviewView(QWidget):
         if entry is None:
             return
         self._name.setText(entry.title or "Без названия")
+        self._show_date(entry)
         count = self.editor.doubt_count()
         self._doubts.setText(f"⚠ {count}" if count else "")
         self._save.setEnabled(self.model.dirty)
+        self._join.setVisible(self.model.may_join)
+        self.notes.show_notes(notes_for(entry, self.model.notes(), self.model.may_join))
         self._waiting.setVisible(self.model.waiting)
         if self._mode.isChecked():
             self._show_preview(True)
+
+    def _show_date(self, entry: Entry) -> None:
+        """The entry's date as written on the page, and which of the entries on its
+        photos it is: one photo may hold several dates."""
+        self._date.setText(date_text(entry.date))
+        self._date.setToolTip(DATE_TIP if entry.date else NO_DATE_TIP)
+        state = "set" if entry.date else "none"
+        if self._date.property("date") != state:
+            self._date.setProperty("date", state)
+            theme.repolish(self._date)
+        label, tip = found_text(entry, self._found_entries)
+        self._found.setText(label)
+        self._found.setToolTip(tip)
+        self._found.setVisible(bool(label))
+
+    def _date_clicked(self) -> None:
+        self.tabs.setCurrentWidget(self.metadata)
+        self.metadata.date.setFocus()
+        self.metadata.date.selectAll()
 
     def _body_edited(self, text: str) -> None:
         self.model.edit(body=text)
@@ -369,6 +544,39 @@ class ReviewView(QWidget):
                 menu.addAction(name, lambda n=name: self.model.redigitize(n))
         menu.addSeparator()
         menu.addAction("С подсказкой…", self._redigitize_with_hint)
+        menu.addAction("Добавить страницы и распознать…", self._add_pages)
+
+    def _show_pages(self, entry: Entry) -> None:
+        self.pages.set_pages(
+            [self._journal.journal.page_path(entry.id, i) for i in entry.images]
+        )
+        self._redigitize.setEnabled(bool(entry.images))
+
+    def _pages_changed(self) -> None:
+        self._show_pages(self.model.entry)
+        self._edited()
+
+    def _add_pages(self) -> None:
+        """Photos chosen to be the entry's last pages; the pages are read again."""
+        files, _ = QFileDialog.getOpenFileNames(self, "Фото страниц", "", PHOTOS)
+        if files and not self.model.add_pages([Path(f) for f in files]):
+            QMessageBox.information(
+                self, "Добавить страницы", "Эти фото уже в журнале."
+            )
+
+    def _fill_join(self) -> None:
+        menu = self._join_menu
+        menu.clear()
+        candidates = self.model.join_candidates()
+        if not candidates:
+            menu.addAction(NO_CANDIDATES).setEnabled(False)
+            return
+        menu.addSection("Продолжение записи")
+        for summary in candidates:
+            menu.addAction(
+                f"{date_text(summary.date)} — {summary.title or 'Без названия'}",
+                lambda i=summary.id: self.model.join(i),
+            )
 
     def _redigitize_with_hint(self) -> None:
         hint, ok = QInputDialog.getMultiLineText(
@@ -382,6 +590,7 @@ class ReviewView(QWidget):
     def _proposed(self, proposal: Entry) -> None:
         if self.model.entry is None:
             return
+        self._show_attempt()  # the pages were read again
         dialog = ProposalDialog(self.model.entry, proposal, self)
         if dialog.exec():
             self.model.take(proposal)

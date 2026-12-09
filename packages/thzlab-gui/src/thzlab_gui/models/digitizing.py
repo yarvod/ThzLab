@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, Signal
+from thzlab_core.application.journal import Proposal
 from thzlab_core.domain.entry import Entry
 
 from thzlab_gui.models.journal import JournalModel
@@ -235,5 +236,10 @@ class DigitizeQueue(QObject):
         if outcome.failed:
             self.failed.emit(entry_id, outcome.message)
         else:
-            self.proposed.emit(entry_id, outcome.result)
+            proposal: Proposal = outcome.result
+            made = tuple(draft.id for draft in proposal.drafts)
+            self._journal.made(*made)
+            for draft_id in made:  # dates new on pages added later
+                self.digitized.emit(draft_id)
+            self.proposed.emit(entry_id, proposal.entry)
         self.busy_changed.emit(self.pending)

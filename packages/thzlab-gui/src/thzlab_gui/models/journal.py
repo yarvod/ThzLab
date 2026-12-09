@@ -16,7 +16,7 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, Signal
 from thzlab_core.adapters.files import ENTRIES, INBOX
 from thzlab_core.application.journal import Changes, Journal
 from thzlab_core.domain.entry import Entry
-from thzlab_core.domain.grouping import InboxItem
+from thzlab_core.domain.grouping import InboxItem, in_order
 from thzlab_core.domain.info import JournalInfo
 
 
@@ -81,6 +81,31 @@ class JournalModel(QObject):
         self.inbox_changed.emit()
         self.entries_changed.emit(Changes(added=(entry.id,)))
         return entry
+
+    def add_pages(self, entry_id: str, paths: Iterable[Path]) -> int:
+        """Photos as the entry's last pages, in the order taken; those the journal has
+        already are skipped. How many were added."""
+        items = in_order(self.journal.add_to_inbox(paths))
+        if items:
+            self.journal.add_pages(entry_id, items)
+            self.entries_changed.emit(Changes(changed=(entry_id,)))
+        return len(items)
+
+    def order_pages(self, entry_id: str, images: Sequence[str]) -> Entry:
+        ordered = self.journal.order_pages(entry_id, images)
+        self.entries_changed.emit(Changes(changed=(entry_id,)))
+        return ordered
+
+    def move_page(self, entry_id: str, index: int, to: int) -> Entry:
+        """The entry's page at `index` moved to `to`, the others kept in order."""
+        images = list(self.journal.entry(entry_id).images)
+        images.insert(to, images.pop(index))
+        return self.order_pages(entry_id, images)
+
+    def join(self, entry_id: str, into: str) -> Entry:
+        joined = self.journal.join(entry_id, into)
+        self.entries_changed.emit(Changes(changed=(into,), removed=(entry_id,)))
+        return joined
 
     def new_entry(self, title: str = "", body: str = "") -> Entry:
         entry = self.journal.new_entry(title, body)

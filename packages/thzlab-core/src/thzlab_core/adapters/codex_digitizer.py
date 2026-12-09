@@ -47,7 +47,13 @@ from acp.schema import (
 )
 from PIL import Image
 
-from thzlab_core.adapters.prompting import schema_in_prompt, shown, system_text, told
+from thzlab_core.adapters.prompting import (
+    caption,
+    schema_in_prompt,
+    shown,
+    system_text,
+    told,
+)
 from thzlab_core.application.errors import DigitizeError
 from thzlab_core.application.providers import CODEX_COMMAND
 from thzlab_core.domain.digitized import (
@@ -219,7 +225,11 @@ class CodexDigitizer:
         )
         started = time.monotonic()
         blocks = [TextContentBlock(type="text", text=f"{system}\n\n{user}")]
-        blocks += [_image(page, "image/jpeg") for page in pages]
+        for number, page in enumerate(pages, 1):
+            blocks += [
+                TextContentBlock(type="text", text=caption(number)),
+                _image(page, "image/jpeg"),
+            ]
         read = self._run(blocks, self._timeout, sent)
         seconds = round(time.monotonic() - started, 1)
         log.info(

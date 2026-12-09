@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from typing import Annotated
@@ -66,6 +67,23 @@ class DigitizedEntry(msgspec.Struct):
     doubts: Annotated[
         list[DoubtNote], msgspec.Meta(description="Every ⟦?…⟧ of markdown and why")
     ]
+    # Answers kept before these were asked for have none: they read as False
+    begins_before: Annotated[
+        bool,
+        msgspec.Meta(
+            description="True when the entry begins before the first photo: the top "
+            "of the first page goes on from a page not given (a sentence, list or "
+            "table cut at its start)"
+        ),
+    ] = False
+    goes_on: Annotated[
+        bool,
+        msgspec.Meta(
+            description="True when the entry runs off the last page and goes on on a "
+            "page not given: it breaks off mid-sentence, a table has no end, "
+            "«см. далее», an arrow to the next page"
+        ),
+    ] = False
 
 
 class Digitized(msgspec.Struct):
@@ -76,11 +94,19 @@ class Digitized(msgspec.Struct):
             "every date; pages with no date at all are one entry"
         ),
     ]
+    page_order: Annotated[
+        list[int],
+        msgspec.Meta(
+            description="The photos in the order the journal's pages go, by their "
+            "numbers as given (from 1), each once: the order given when it is right"
+        ),
+    ] = msgspec.field(default_factory=list)
 
 
 def schema() -> dict:
     """The JSON schema of `Digitized` as strict structured output takes it: inlined (no
-    `$ref`), every property required, no others allowed."""
+    `$ref`), every property required, no others allowed, no defaults (they are for
+    answers kept before a property was asked for)."""
     generated = msgspec.json.schema(Digitized)
     definitions = generated.get("$defs", {})
 
@@ -95,7 +121,7 @@ def schema() -> dict:
         for key, value in node.items():
             if key == "properties":
                 out[key] = {name: inline(sub) for name, sub in value.items()}
-            elif key != "title":  # msgspec names a struct's schema; models need not
+            elif key not in ("title", "default"):  # msgspec's; models need neither
                 out[key] = inline(value)
         if out.get("type") == "object":
             out["additionalProperties"] = False
@@ -209,6 +235,54 @@ class Attempt(msgspec.Struct):
     error: str | None = None
     prompt: str = ""
     raw: str = ""
+    # The entry's pages as the model got them, in order ([] in attempts kept before)
+    pages: list[str] = msgspec.field(default_factory=list)
+
+
+def last_read(attempts: Sequence[Attempt]) -> Attempt | None:
+    """The latest attempt that brought an answer."""
+    for attempt in reversed(attempts):
+        if attempt.answer is not None:
+            return attempt
+    return None
+
+
+def found_order(answer: Digitized, pages: Sequence[str]) -> tuple[str, ...]:
+    """The pages in the order the model found the journal's pages go; as given when its
+    order is not one of these pages, each once."""
+    order = answer.page_order
+    if sorted(order) != list(range(1, len(pages) + 1)):
+        return tuple(pages)
+    return tuple(pages[number - 1] for number in order)
+
+
+@dataclass(frozen=True)
+class ReadingNotes:
+    """What the model's last reading tells a person of an entry and its pages now."""
+
+    begins_before: bool = False  # its start is on a page before these
+    goes_on: bool = False  # it goes on on a page after these: one is missing
+    order: tuple[str, ...] | None = None  # the pages as the model found them go
+    stale: bool = False  # pages added or moved since: read them again
+
+
+def notes(entry: Entry, attempt: Attempt | None) -> ReadingNotes:
+    """What the model said of the entry (`attempt`: its last reading), as far as it
+    holds for the pages the entry has now."""
+    if attempt is None or attempt.answer is None:
+        return ReadingNotes()
+    given = tuple(attempt.pages) or entry.images
+    if sorted(given) != sorted(entry.images):
+        return ReadingNotes(stale=True)
+    found = found_order(attempt.answer, given)
+    read = pick(attempt.answer, entry)
+    if entry.images == found:
+        order, stale = None, False
+    elif entry.images == given:
+        order, stale = found, False
+    else:  # moved by a person otherwise than the model found
+        order, stale = None, True
+    return ReadingNotes(read.begins_before, read.goes_on, order, stale)
 
 
 def pick(answer: Digitized, entry: Entry) -> DigitizedEntry:

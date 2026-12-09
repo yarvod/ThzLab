@@ -1,5 +1,5 @@
-"""Files dropped on the window: where they are on this computer, and views that leave
-drops to the widget they are in."""
+"""Files dropped on the window or chosen for it: where they are on this computer, which
+are photos, and views that leave drops to the widget they are in."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ from pathlib import Path
 
 from PySide6.QtCore import QMimeData
 from PySide6.QtWidgets import QWidget
+from thzlab_core.adapters.images import IMAGE_SUFFIXES
+
+# A file dialog's filter of the photos the journal takes
+PHOTOS = (
+    "Фото (" + " ".join(f"*{s}" for s in sorted(IMAGE_SUFFIXES)) + ");;Все файлы (*)"
+)
 
 
 def local_paths(mime: QMimeData) -> list[Path]:
