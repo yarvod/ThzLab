@@ -1,5 +1,5 @@
 """Where the adapters are put together: open a journal, make one, find one, and the
-person's model servers.
+person's model servers and Telegram bot.
 
     from thzlab_core.compose import open_journal
     journal = open_journal("~/journal")
@@ -14,7 +14,9 @@ from pathlib import Path
 from thzlab_core.adapters.attachments import FileAttachments
 from thzlab_core.adapters.clock import SystemClock
 from thzlab_core.adapters.config import (
+    BOT_KEYRING_SERVICE,
     JOURNAL_FILE,
+    BotFile,
     KeyringKeys,
     ProvidersFile,
     TomlConfig,
@@ -32,6 +34,7 @@ from thzlab_core.adapters.images import PillowImages
 from thzlab_core.adapters.openai_digitizer import OpenAIDigitizer
 from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.adapters.sqlite_index import SqliteIndex
+from thzlab_core.application.bot import BotSettings
 from thzlab_core.application.errors import JournalError
 from thzlab_core.application.journal import Journal
 from thzlab_core.application.ports import Digitizer
@@ -98,6 +101,13 @@ def open_providers(config_dir: Path | None = None) -> Providers:
     """The person's model servers (`providers.toml` of the program, keys in the keyring)."""
     return Providers(
         ProvidersFile(config_dir or program_config_dir()), KeyringKeys(), digitizer_for
+    )
+
+
+def open_bot_settings(config_dir: Path | None = None) -> BotSettings:
+    """The person's Telegram bot: `bot.toml` of the program, its token in the keyring."""
+    return BotSettings(
+        BotFile(config_dir or program_config_dir()), KeyringKeys(BOT_KEYRING_SERVICE)
     )
 
 

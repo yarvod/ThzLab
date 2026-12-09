@@ -14,6 +14,7 @@ PRERELEASES = "updates/prereleases"
 GEOMETRY = "window/geometry"
 SPLITTERS = "window/splitters"
 EDITOR = "programs/editor"  # the program chosen to open folders for want of VS Code
+BOT_AT_START = "bot/start_with_window"  # the Telegram bot starts as a journal opens
 
 RECENT_COUNT = 8
 

@@ -1,6 +1,6 @@
 """Other programs of this computer for what is attached to an entry: the system's own (a
 folder in its file manager, a report in its PDF viewer) and VS Code for a measurement's
-folder.
+folder; and ThzLab's own Telegram bot, which the window starts as its child.
 
 VS Code opens by its command (`Code.exe` where Windows installs it, else `code` in PATH,
 else inside its app bundle on macOS); without it a person picks a program once, kept in
@@ -8,6 +8,7 @@ the settings (`settings.EDITOR`)."""
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import sys
@@ -17,6 +18,8 @@ from PySide6.QtCore import QProcess, QUrl
 from PySide6.QtGui import QDesktopServices
 
 MAC_CODE = Path("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")
+BOT_MODULE = "thzlab_bot"
+BOT_PROGRAM = "thzlab-bot"  # the build's program beside the window's
 
 
 def _windows_code() -> list[Path]:
@@ -68,3 +71,16 @@ def start(command: list[str]) -> bool:
 def open_in_system(path: Path) -> bool:
     """A folder in the file manager, a file in the program the system gives it."""
     return QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+
+def bot_command() -> list[str] | None:
+    """How the window starts the Telegram bot: a build's thzlab-bot program beside its
+    own, else the bot's module in this Python (found, never imported: the window does
+    not load aiogram); None where the bot is not installed."""
+    if getattr(sys, "frozen", False):
+        suffix = ".exe" if sys.platform == "win32" else ""
+        program = Path(sys.executable).resolve().with_name(BOT_PROGRAM + suffix)
+        return [str(program)] if program.is_file() else None
+    if importlib.util.find_spec(BOT_MODULE) is None:
+        return None
+    return [sys.executable, "-m", BOT_MODULE]

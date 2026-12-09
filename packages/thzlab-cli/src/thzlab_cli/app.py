@@ -5,6 +5,7 @@
     thzlab search "#iv from:2026-11 смеситель"
     thzlab tables "#iv" --csv > iv.csv
     thzlab attach 2026-12-08-7f3a9c ~/ThzDAQ/data/2026-12-08
+    thzlab bot token && thzlab bot admins @alice && thzlab bot run
 
 The journal is the one `--journal` names, else `$THZLAB_JOURNAL`, else the one the
 current folder is in.
@@ -26,11 +27,18 @@ from thzlab_cli import output
 from thzlab_core.application.errors import DigitizeError, JournalError, ProviderError
 from thzlab_core.application.journal import Journal
 from thzlab_core.application.providers import Kind
-from thzlab_core.compose import find_journal, init_journal, open_journal, open_providers
+from thzlab_core.compose import (
+    find_journal,
+    init_journal,
+    open_bot_settings,
+    open_journal,
+    open_providers,
+)
 from thzlab_core.domain.entry import normalize_label
 
 JOURNAL_VARIABLE = "THZLAB_JOURNAL"
 GUI_ENTRY = "thzlab-gui"  # the window's console script, found by its entry point
+BOT_ENTRY = "thzlab-bot"  # the Telegram bot's, likewise
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -214,6 +222,32 @@ def _parser() -> argparse.ArgumentParser:
     )
     test.add_argument("name", nargs="?")
     test.set_defaults(run=_providers_test)
+
+    bot = commands.add_parser(
+        "bot",
+        help="the Telegram bot: photos sent to it become drafts",
+        description="Photos of pages sent to the bot become drafts of the journal. "
+        "It talks only to the Telegram usernames given; anyone else gets no answer.",
+    )
+    bot_action = bot.add_subparsers(dest="action", required=True, metavar="action")
+    bot_action.add_parser(
+        "show", help="whether it has a token and who it talks to"
+    ).set_defaults(run=_bot_show)
+    bot_token = bot_action.add_parser(
+        "token", help="the bot's token from @BotFather (typed, not echoed)"
+    )
+    how = bot_token.add_mutually_exclusive_group()
+    how.add_argument("--stdin", action="store_true", help="read the token from stdin")
+    how.add_argument("--forget", action="store_true", help="take it out of the keyring")
+    bot_token.set_defaults(run=_bot_token)
+    bot_admins = bot_action.add_parser(
+        "admins", help="the Telegram usernames it talks to (instead of those it had)"
+    )
+    bot_admins.add_argument("names", nargs="+", metavar="username")
+    bot_admins.set_defaults(run=_bot_admins)
+    bot_action.add_parser(
+        "run", help="run the bot over the journal until Ctrl+C"
+    ).set_defaults(run=_bot_run)
 
     gui = commands.add_parser("gui", help="open the window")
     gui.set_defaults(run=_gui)
@@ -453,6 +487,44 @@ def _providers_default(args: argparse.Namespace) -> int:
 def _providers_test(args: argparse.Namespace) -> int:
     print(open_providers().check(args.name))
     return 0
+
+
+def _bot_show(args: argparse.Namespace) -> int:
+    setup = open_bot_settings().setup()
+    if args.json:
+        print(output.to_json(setup))
+        return 0
+    print(f"token: {'in the keyring' if setup.has_token else 'none'}")
+    people = ", ".join(f"@{name}" for name in setup.admins)
+    print(f"talks to: {people or 'nobody'}")
+    return 0
+
+
+def _bot_token(args: argparse.Namespace) -> int:
+    settings = open_bot_settings()
+    if args.forget:
+        settings.forget_token()
+    elif args.stdin:
+        settings.set_token(sys.stdin.readline())
+    else:
+        settings.set_token(getpass.getpass("The bot's token from @BotFather: "))
+    return 0
+
+
+def _bot_admins(args: argparse.Namespace) -> int:
+    setup = open_bot_settings().set_admins(args.names)
+    print("talks to: " + ", ".join(f"@{name}" for name in setup.admins))
+    return 0
+
+
+def _bot_run(args: argparse.Namespace) -> int:
+    found = entry_points(group="console_scripts", name=BOT_ENTRY)
+    if not found:
+        raise JournalError("the bot is not installed: uv tool install 'thzlab[bot]'")
+    folder = args.journal or os.environ.get(JOURNAL_VARIABLE) or find_journal()
+    argv = ["--journal", str(folder)] if folder else []
+    argv += ["--simulate"] * args.simulate + ["--verbose"] * args.verbose
+    return next(iter(found)).load()(argv)
 
 
 def _gui(args: argparse.Namespace) -> int:

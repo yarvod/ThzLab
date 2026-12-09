@@ -31,9 +31,11 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from thzlab_core.application.bot import BotEvent, Read, Reading
 from thzlab_core.domain.entry import Status
 
 from thzlab_gui import settings, theme
+from thzlab_gui.models.bot import BotModel, BotState
 from thzlab_gui.models.digitizing import DigitizeQueue, State
 from thzlab_gui.models.entries import EntryListModel
 from thzlab_gui.models.inbox import InboxModel
@@ -57,7 +59,7 @@ from thzlab_gui.views.log_view import LogDialog
 from thzlab_gui.views.queue_view import QueueView
 from thzlab_gui.views.review_view import ReviewView
 from thzlab_gui.views.search_bar import SearchBar
-from thzlab_gui.views.settings_dialog import SettingsDialog
+from thzlab_gui.views.settings_dialog import SettingsDialog, state_text
 from thzlab_gui.views.sidebar import Sidebar
 from thzlab_gui.views.tables_view import TablesView
 from thzlab_gui.views.update_dialog import UpdateDialog
@@ -81,6 +83,8 @@ class MainWindow(QMainWindow):
         html_view: Callable[[], QWidget] | None = None,
         parent: QWidget | None = None,
         log_file: Path | None = None,
+        *,
+        bot: BotModel,
     ):
         super().__init__(parent)
         html_view = html_view or default_factory()
@@ -88,6 +92,8 @@ class MainWindow(QMainWindow):
         self.journal = journal
         self.providers = providers
         self.update_check = update_check
+        self.bot = bot  # a child of this window over its journal
+        bot.setParent(self)
         self._asked_for_updates = False
 
         # View models
@@ -169,6 +175,8 @@ class MainWindow(QMainWindow):
         else:
             self.resize(1440, 900)
         self.show_screen(Screen.ENTRIES)
+        if settings.flag(settings.BOT_AT_START, False) and bot.can_start:
+            bot.start()
 
     # Screens
 
@@ -256,7 +264,7 @@ class MainWindow(QMainWindow):
             self.journal.save_search(name.strip(), query)
 
     def open_settings(self) -> SettingsDialog:
-        dialog = SettingsDialog(self.journal, self.providers, self)
+        dialog = SettingsDialog(self.journal, self.providers, self.bot, self)
         dialog.check_updates_requested.connect(self.check_updates)
         dialog.open()
         return dialog
@@ -326,6 +334,7 @@ class MainWindow(QMainWindow):
         self.queue.wait()
         self.thumbnails.wait()
         self.update_check.wait()
+        self.bot.close()
         self.log.close()
         super().closeEvent(event)
 
@@ -402,12 +411,17 @@ class MainWindow(QMainWindow):
         self._busy_label.setToolTip("Очередь модели: открыть «Проверку»")
         self._busy_label.clicked.connect(lambda: self.show_screen(Screen.REVIEW))
         self._broken_label = QLabel()
+        self._bot_label = QToolButton()
+        self._bot_label.setAutoRaise(True)
+        self._bot_label.clicked.connect(self._open_bot_settings)
         bar = self.statusBar()
         bar.addWidget(self._path_label)
         bar.addWidget(self._count_label)
+        bar.addPermanentWidget(self._bot_label)
         bar.addPermanentWidget(self._busy_label)
         bar.addPermanentWidget(self._broken_label)
         self._update_status()
+        self._update_bot_status()
 
     def _update_status(self) -> None:
         found, total = self.navigation.facets.total, self.navigation.total
@@ -430,6 +444,34 @@ class MainWindow(QMainWindow):
         self._broken_label.setToolTip(
             "\n".join(str(error) for error in self.journal.broken)
         )
+
+    def _update_bot_status(self) -> None:
+        bot = self.bot
+        texts = {
+            BotState.STARTING: "бот: запускается",
+            BotState.RUNNING: f"бот @{bot.username}",
+            BotState.STOPPING: (
+                "бот: перезапускается" if bot.restarting else "бот: останавливается"
+            ),
+            BotState.FAILED: "⚠ бот не работает",
+        }
+        self._bot_label.setText(texts.get(bot.state, ""))
+        self._bot_label.setToolTip(f"Telegram: {state_text(bot)}")
+        self._bot_label.setVisible(bot.state is not BotState.OFF)
+
+    def _bot_told(self, event: BotEvent) -> None:
+        if isinstance(event, Reading):
+            message = f"Бот: от @{event.sender} фото {event.photos}, модель читает"
+        elif isinstance(event, Read) and event.error:
+            message = f"Бот: фото от @{event.sender} не прочитаны — {event.error}"
+        else:
+            self.journal.written_elsewhere(*event.drafts)
+            message = f"Бот: от @{event.sender} черновиков {len(event.drafts)}"
+        self.statusBar().showMessage(message, STATUS_MESSAGE_MS)
+
+    def _open_bot_settings(self) -> None:
+        dialog = self.open_settings()
+        dialog.tabs.setCurrentWidget(dialog.bot_tab)
 
     def _menus(self) -> None:
         bar = self.menuBar()
@@ -500,6 +542,8 @@ class MainWindow(QMainWindow):
         self.review_view.back_requested.connect(self._back_from_review)
         self.tables_view.entry_requested.connect(self.open_entry)
         self.calendar_view.day_chosen.connect(self._day_chosen)
+        self.bot.changed.connect(self._update_bot_status)
+        self.bot.told.connect(self._bot_told)
         self.journal.entries_changed.connect(self._entries_changed)
         self.journal.info_changed.connect(self._info_changed)
         self.navigation.changed.connect(self._update_status)

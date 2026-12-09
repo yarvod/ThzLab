@@ -34,9 +34,11 @@ Releases = "https://github.com/yarvod/ThzLab/releases"
 
 [project.optional-dependencies]
 gui = ["thzlab-gui==0.0.1b6"]
-all = ["thzlab-gui==0.0.1b6"]
+bot = ["thzlab-bot==0.0.1b6"]
+all = ["thzlab-bot==0.0.1b6", "thzlab-gui==0.0.1b6"]
 
 [tool.uv.sources]
+thzlab-bot = { workspace = true }
 thzlab-cli = { workspace = true }
 thzlab-core = { workspace = true }
 thzlab-gui = { workspace = true }

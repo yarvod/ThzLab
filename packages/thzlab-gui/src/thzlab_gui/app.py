@@ -21,10 +21,17 @@ from PySide6.QtCore import QCoreApplication, QObject, Qt, QTimer, Slot
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget
 from thzlab_core.adapters.config import JOURNAL_FILE, program_log_file
 from thzlab_core.application.errors import JournalError
-from thzlab_core.compose import find_journal, init_journal, open_journal, open_providers
+from thzlab_core.compose import (
+    find_journal,
+    init_journal,
+    open_bot_settings,
+    open_journal,
+    open_providers,
+)
 
-from thzlab_gui import settings, theme, updates
+from thzlab_gui import programs, settings, theme, updates
 from thzlab_gui.main_window import MainWindow
+from thzlab_gui.models.bot import BotModel
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
@@ -109,12 +116,17 @@ class Application(QObject):
 
     def _show_journal(self, journal: JournalModel) -> None:
         settings.remember_journal(journal.root)
+        # The Telegram bot of this journal: started and stopped with its window
+        bot = BotModel(
+            open_bot_settings(), programs.bot_command(), journal.root, self._simulate
+        )
         window = MainWindow(
             journal,
             self._providers,
             UpdateCheck(),
             self._html_view,
             log_file=program_log_file(),
+            bot=bot,
         )
         window.open_requested.connect(self.open)
         window.create_requested.connect(self.create)

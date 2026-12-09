@@ -7,6 +7,7 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "thzlab",
+    "thzlab-bot",
     "thzlab-cli",
     "thzlab-core",
     "thzlab-gui",
@@ -32,6 +33,7 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 thzlab = { workspace = true }
+thzlab-bot = { workspace = true }
 thzlab-cli = { workspace = true }
 thzlab-core = { workspace = true }
 thzlab-gui = { workspace = true }
@@ -43,6 +45,7 @@ testpaths = [
     "packages/thzlab-core/tests",
     "packages/thzlab-cli/tests",
     "packages/thzlab-gui/tests",
+    "packages/thzlab-bot/tests",
 ]
 addopts = "--import-mode=importlib --durations=10 -n auto --maxprocesses=6 --dist=worksteal --max-worker-restart=0"
 timeout = 120
@@ -51,25 +54,36 @@ timeout_method = "thread"
 # Architecture boundaries (AGENTS.md, «Architecture Rules»; docs/architecture.md).
 # `uv run lint-imports` checks them in pre-commit and CI.
 [tool.importlinter]
-root_packages = ["thzlab", "thzlab_cli", "thzlab_core", "thzlab_gui"]
+root_packages = ["thzlab", "thzlab_bot", "thzlab_cli", "thzlab_core", "thzlab_gui"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Core knows no client"
 type = "forbidden"
 source_modules = ["thzlab_core"]
-forbidden_modules = ["thzlab", "thzlab_cli", "thzlab_gui"]
+forbidden_modules = ["thzlab", "thzlab_bot", "thzlab_cli", "thzlab_gui"]
 
 [[tool.importlinter.contracts]]
-name = "Core and the command line have no Qt"
+name = "Core, the command line and the bot have no Qt"
 type = "forbidden"
-source_modules = ["thzlab_core", "thzlab_cli", "thzlab"]
+source_modules = ["thzlab_core", "thzlab_cli", "thzlab_bot", "thzlab"]
 forbidden_modules = ["PySide6", "qtawesome", "markdown_it"]
 
 [[tool.importlinter.contracts]]
 name = "Clients do not import each other"
 type = "independence"
-modules = ["thzlab_cli", "thzlab_gui"]
+modules = ["thzlab_bot", "thzlab_cli", "thzlab_gui"]
+
+[[tool.importlinter.contracts]]
+name = "Only the bot speaks to Telegram"
+type = "forbidden"
+source_modules = ["thzlab_core", "thzlab_cli", "thzlab_gui", "thzlab"]
+forbidden_modules = ["aiogram"]
+broken_contract_guidance = """
+The window starts the bot as a child process by its command (thzlab_gui/programs.py)
+and never imports it; the bot's settings and its events live in the core
+(thzlab_core/application/bot.py).
+"""
 
 [[tool.importlinter.contracts]]
 name = "Core layers point inward: compose -> adapters -> application -> domain"
@@ -85,4 +99,4 @@ adapters; the application reaches files, the index and the model through ports
 [[tool.importlinter.contracts]]
 name = "No import cycles between sibling modules"
 type = "acyclic_siblings"
-ancestors = ["thzlab", "thzlab_cli", "thzlab_core", "thzlab_gui"]
+ancestors = ["thzlab", "thzlab_bot", "thzlab_cli", "thzlab_core", "thzlab_gui"]

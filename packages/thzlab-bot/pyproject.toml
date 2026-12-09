@@ -1,0 +1,44 @@
+[project]
+name = "thzlab-bot"
+version = "0.0.1b6"
+description = "ThzLab Telegram bot: photos of journal pages sent to it become drafts of the journal"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "yarvod" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering",
+]
+dependencies = [
+    "aiogram>=3.20,<4",
+    "thzlab-core==0.0.1b6",
+]
+
+[project.urls]
+Homepage = "https://github.com/yarvod/ThzLab"
+Documentation = "https://github.com/yarvod/ThzLab/blob/master/docs/architecture.md"
+Issues = "https://github.com/yarvod/ThzLab/issues"
+Releases = "https://github.com/yarvod/ThzLab/releases"
+
+[project.scripts]
+thzlab-bot = "thzlab_bot.app:main"
+
+[tool.uv.sources]
+thzlab-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/thzlab_bot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -40,3 +40,7 @@ class DigitizeError(JournalError):
 
 class ProviderError(JournalError):
     """No such model server, or none set up."""
+
+
+class BotError(JournalError):
+    """The Telegram bot's token or the people it talks to: missing or not Telegram's."""

@@ -1,6 +1,6 @@
 """Settings: the journal's `thzlab.toml`, and the program's model servers
-(`providers.toml` in the person's settings folder, keys in the system's keyring) and
-where its log goes."""
+(`providers.toml` in the person's settings folder, keys in the system's keyring), its
+Telegram bot (`bot.toml`, the token in the keyring) and where its log goes."""
 
 from __future__ import annotations
 
@@ -20,8 +20,11 @@ from thzlab_core.domain.info import JournalInfo, SavedSearch
 
 JOURNAL_FILE = "thzlab.toml"
 PROVIDERS_FILE = "providers.toml"
+BOT_FILE = "bot.toml"
 LOG_FILE = "thzlab.log"
 KEYRING_SERVICE = "thzlab"
+# The bot's token apart from the keys of model servers, which are named by the person
+BOT_KEYRING_SERVICE = "thzlab-bot"
 # Another settings folder for the program (tests, a second setup)
 CONFIG_DIR_VARIABLE = "THZLAB_CONFIG_DIR"
 
@@ -173,3 +176,26 @@ class KeyringKeys:
             keyring.delete_password(self._service, name)
         except keyring.errors.PasswordDeleteError:
             pass  # it had no key
+
+
+class _BotFile(msgspec.Struct, omit_defaults=True):
+    admins: list[str] = msgspec.field(default_factory=list)
+
+
+class BotFile:
+    """`bot.toml`: the people the Telegram bot talks to (its token is in the keyring)."""
+
+    def __init__(self, folder: Path):
+        self._file = folder / BOT_FILE
+
+    def load(self) -> tuple[str, ...]:
+        try:
+            data = msgspec.toml.decode(self._file.read_bytes(), type=_BotFile)
+        except FileNotFoundError:
+            return ()
+        except msgspec.DecodeError as error:
+            raise JournalError(f"{self._file}: {error}") from error
+        return tuple(data.admins)
+
+    def save(self, admins: tuple[str, ...]) -> None:
+        write_atomic(self._file, msgspec.toml.encode(_BotFile(list(admins))))

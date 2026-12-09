@@ -1,8 +1,10 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller build (build.bat, build.sh): two programs over one _internal folder.
+"""PyInstaller build (build.bat, build.sh): three programs over one _internal folder.
 
 ThzLab.exe is windowed: the journal's window. thzlab-cli.exe is a console
-program: the command line. Windows gives a program either a console or none,
+program: the command line. thzlab-bot.exe is the Telegram bot, a console
+program the window starts as its child (Qt gives a console child of a windowed
+program no console window). Windows gives a program either a console or none,
 as python.exe and pythonw.exe. The folder takes the name given after --:
 
     pyinstaller ThzLab.spec -y -- --folder ThzLab
@@ -82,6 +84,13 @@ cli = Analysis(
     datas=core + keyrings,
     hiddenimports=keyring_modules + heif,
 )
+# aiogram talks to Telegram over aiohttp, which verifies it with certifi's CA bundle
+# (brought by PyInstaller's certifi hook)
+bot = Analysis(
+    ["bot_main.py"],
+    datas=core + keyrings,
+    hiddenimports=keyring_modules + heif,
+)
 
 
 def program(analysis, name, console):
@@ -99,10 +108,13 @@ def program(analysis, name, console):
 programs = COLLECT(
     program(window, "ThzLab", console=False),
     program(cli, "thzlab-cli", console=True),
+    program(bot, "thzlab-bot", console=True),
     window.binaries,
     window.datas,
     cli.binaries,
     cli.datas,
+    bot.binaries,
+    bot.datas,
     name=folder,
 )
 if sys.platform == "darwin":

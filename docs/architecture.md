@@ -17,9 +17,9 @@ vision-модель переводит их в Markdown (таблицы GFM, д�
   `data.json` выводится из него при каждом сохранении и никогда не правится руками.
 - **Ничего не попадает в журнал без человека.** Распознанное — черновик (`status: draft`),
   пока его не приняли на экране проверки.
-- **Ядро без Qt, без потоков и без часов в домене.** Окно, командная строка и скрипты —
-  клиенты одного и того же ядра. Сервера нет: процессы делят журнал через файлы, индекс —
-  SQLite в режиме WAL.
+- **Ядро без Qt, без потоков и без часов в домене.** Окно, командная строка, бот в Telegram
+  и скрипты — клиенты одного и того же ядра. Сервера нет: процессы делят журнал через
+  файлы, индекс — SQLite в режиме WAL.
 
 ## Журнал на диске
 
@@ -122,10 +122,12 @@ flowchart LR
 | `thzlab-core` | `thzlab_core` | журнал на диске, индекс, оцифровка, настройки моделей | msgspec, pyyaml, pillow(+heif), requests, keyring, platformdirs, agent-client-protocol (Codex) |
 | `thzlab-cli` | `thzlab_cli` | команда `thzlab` | core |
 | `thzlab-gui` | `thzlab_gui` | окно на PySide6 | core, PySide6 (+QtWebEngine), markdown-it-py, qtawesome |
-| `thzlab` | `thzlab` | мета-пакет на PyPI, `from thzlab import open_journal` | core, cli; extras `gui`, `all` |
+| `thzlab-bot` | `thzlab_bot` | бот в Telegram: фото страниц → черновики | core, aiogram |
+| `thzlab` | `thzlab` | мета-пакет на PyPI, `from thzlab import open_journal` | core, cli; extras `gui`, `bot`, `all` |
 
-Зависимости идут в одну сторону: gui → core ← cli. Границы проверяет `uv run lint-imports`
-(контракты в корневом `pyproject.toml`).
+Зависимости идут в одну сторону: gui → core ← cli, bot → core; клиенты друг друга не
+импортируют (окно запускает бота командой), aiogram знает только бот. Границы проверяет
+`uv run lint-imports` (контракты в корневом `pyproject.toml`).
 
 ## Ядро: слои
 
@@ -163,7 +165,11 @@ compose.py  →  adapters/  →  application/  →  domain/
   - `digitizing.py`: страницы записи → картинки для модели → ответ → черновик;
   - `providers.py`: модели, которые читают страницы (`Provider`: name, kind, model; у API —
     base_url и есть ли ключ, у Codex — команда адаптера) и какая выбрана; его порты
-    `ProviderStore`, `Keys` живут здесь же.
+    `ProviderStore`, `Keys` живут здесь же;
+  - `bot.py`: бот в Telegram — `BotSettings` (токен в связке ключей, люди, с которыми он
+    говорит; `save` проверяет оба, прежде чем сохранить), `BotSetup.admits`, `username`
+    (как Telegram сравнивает имена), порт `AdminStore`; события его процесса для окна
+    (`Ready`, `Reading`, `Read`) и их строки JSON.
 - **`adapters/`** — файлы, SQLite, сеть, картинки:
   - `files.py`: `entry.md` (YAML-шапка), `data.json`, `pages/`, `.history/`, `.trash/`, инбокс;
   - `sqlite_index.py`: индекс SQLite FTS5 (`unicode61 remove_diacritics 2`, кириллица тоже),
@@ -184,13 +190,14 @@ compose.py  →  adapters/  →  application/  →  domain/
     стирают EXIF, — иначе время файла), поворот по EXIF, миниатюры, JPEG для модели
     (длинная сторона ≤ 2048), sha256 фото против повторного импорта;
   - `config.py`: `thzlab.toml` журнала; настройки программы
-    (`platformdirs.user_config_dir("ThzLab")/providers.toml`); ключи — в `keyring`
-    (служба `thzlab`), никогда в файлах;
+    (`platformdirs.user_config_dir("ThzLab")/providers.toml`, `bot.toml` — с кем говорит
+    бот); ключи — в `keyring` (служба `thzlab`, токен бота — `thzlab-bot`), никогда в
+    файлах;
   - `atomic.py`: файлы пишутся целиком (их видят наблюдатели и другие процессы); `clock.py`.
 - **`compose.py`** — единственное место, где адаптеры собираются в `Journal`:
   `open_journal(path, *, simulate=False)`, `init_journal(path, name)`, `find_journal(start)`
   (журнал, найденный вверх от папки, как workspace в ThzDAQ), `open_providers()`,
-  `digitizer_for(provider, key)` (модель по виду провайдера).
+  `digitizer_for(provider, key)` (модель по виду провайдера), `open_bot_settings()`.
 
 ### Что умеет `Journal`
 
@@ -293,10 +300,40 @@ PySide6, тёмная тема с оранжевым акцентом, как Th
 прикрепляются, фото — её страницами или в инбокс, как ответит человек; её виды (текст, страницы, отчёты) сами перетаскивание не берут
 (`widgets/drops.py`), иначе QtWebEngine открыл бы брошенный файл у себя.
 
+## Бот в Telegram
+
+Пакет `thzlab-bot` (aiogram 3, long polling): ещё один клиент ядра. Он сам открывает
+журнал и пишет в него, как командная строка; окно не импортирует его и не передаёт ему
+данные — только запускает и останавливает.
+
+- **Процесс.** Окно (`models/bot.py`, `QProcess`) запускает бота дочерним процессом над
+  открытым журналом: `python -m thzlab_bot --journal … --child` из исходников и пакетов,
+  `thzlab-bot.exe` рядом с `ThzLab.exe` в сборке (`programs.bot_command`). Что случилось —
+  строки JSON на его stdout (`Ready(username)`, `Reading`, `Read(drafts | error)`; типы —
+  в `thzlab_core/application/bot.py`), его лог на stderr — в журнал программы.
+  Остановить — закрыть его stdin: бот перестаёт опрашивать Telegram, дочитывает начатое
+  (до 10 минут) и выходит. stdin закрывается и когда окно падает — бот окно не
+  переживает. При закрытии окна у бота 10 секунд, потом его снимают (запись, которую он
+  читал, остаётся `digitizing`, окно предложит прочитать её снова). Упавший бот не
+  перезапускается сам: окно показывает причину (последняя строка его stderr).
+- **Доступ.** Внешний middleware апдейтов (`access.py`) пропускает только людей из
+  `bot.toml` по имени пользователя, без учёта регистра; остальные апдейты отбрасываются
+  до обработчиков, без ответа. Только личные чаты.
+- **Фото.** Telegram шлёт альбом по сообщению на фото и не говорит, что альбом кончился,
+  поэтому фото чата копятся (`batches.py`, замок на чат) до кнопки «Распознать» — без
+  таймеров. Сжатое фото без EXIF названо временем отправки
+  (`photo_2026-12-08_14-30-12_<message>.jpg`, его читает `time_in_name`), фото-файл
+  сохраняет своё имя и EXIF. «Распознать»: `add_to_inbox` → `create_entry` → `digitize` в
+  потоке (`reading.py`); подписи к фото — подсказка модели.
+- **Окно видит черновики** через файлы. Индекс — один файл на все процессы, и бот
+  обновляет его сам, поэтому `sync()` окна может не найти нового; по событию `Read` окно
+  перечитывает названные записи (`JournalModel.written_elsewhere`).
+- Без окна: `thzlab bot token|admins|show|run` (или `thzlab-bot`), стоп — Ctrl+C / SIGTERM.
+
 ## Сборка, релизы, обновления
 
-- `sh build.sh` / `build.bat` — PyInstaller по `ThzLab.spec`: `ThzLab` (окно) и `thzlab-cli`
-  (консоль) над одним `_internal`.
+- `sh build.sh` / `build.bat` — PyInstaller по `ThzLab.spec`: `ThzLab` (окно), `thzlab-cli`
+  (консоль) и `thzlab-bot` (бот, дочерний процесс окна) над одним `_internal`.
 - `uv run python release.py X.Y.Z[-beta.N]` ставит одну версию программе и всем пакетам,
   `uv lock`, тег `vX.Y.Z`, push. `.github/workflows/release.yml` тестирует, собирает zip
   под Windows x64, публикует GitHub release и пакеты на PyPI (секрет `PYPI_API_TOKEN`).

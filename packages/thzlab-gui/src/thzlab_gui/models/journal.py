@@ -59,6 +59,13 @@ class JournalModel(QObject):
         """Entries a worker of this window wrote."""
         self.entries_changed.emit(Changes(changed=tuple(entry_ids)))
 
+    def written_elsewhere(self, *entry_ids: str) -> None:
+        """Entries another process says it wrote (the Telegram bot). It keeps the index
+        up to date itself, the index being one file for all, so `sync` may find nothing
+        new: the views look at these entries again either way."""
+        self.sync()
+        self.touched(*entry_ids)
+
     def made(self, *entry_ids: str) -> None:
         """Entries a worker of this window made (more entries found on the photos)."""
         if entry_ids:

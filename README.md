@@ -15,6 +15,7 @@ PDF-отчёты и открывают их из неё (отчёт — прям
 | `packages/thzlab-core` | журнал на диске, поисковый индекс, оцифровка страниц (без Qt) |
 | `packages/thzlab-cli` | команда `thzlab` |
 | `packages/thzlab-gui` | окно (PySide6) |
+| `packages/thzlab-bot` | бот в Telegram (aiogram): фото страниц → черновики журнала |
 | `packages/thzlab` | мета-пакет на PyPI |
 
 Устройство — в [docs/architecture.md](docs/architecture.md), интерфейс — в
@@ -27,7 +28,7 @@ PDF-отчёты и открывают их из неё (отчёт — прям
 (Help → Check for updates). Или пакетом с PyPI:
 
 ```bash
-uv tool install "thzlab[gui]"
+uv tool install "thzlab[all]"   # окно и бот; "thzlab[gui]" — только окно
 ```
 
 ## Начало
@@ -47,6 +48,11 @@ codex login
 thzlab providers add codex --codex --default
 thzlab providers test codex
 ```
+
+Страницы можно присылать с телефона боту в Telegram: создайте бота у @BotFather, вставьте
+токен в Настройки → Telegram и впишите, кому он отвечает (имена пользователей Telegram;
+остальным бот не отвечает вовсе). Бот работает, пока открыто окно; на машине без окна —
+`thzlab bot token`, `thzlab bot admins @alice`, `thzlab --journal ~/journal bot run`.
 
 Без модели можно попробовать на симуляторе: `--simulate`. Что модели отправлено и что она
 ответила — в окне (Справка → Журнал программы; у записи — «Ответы модели») или

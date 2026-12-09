@@ -1,6 +1,7 @@
 """Settings: the models that read pages (APIs with keys kept in the system's keyring,
-Codex through its ACP adapter), the journal (name, instructions for the model), its tags
-and updates."""
+Codex through its ACP adapter), the journal (name, instructions for the model), its
+tags, the Telegram bot (its token, the people it talks to, started and stopped here) and
+updates."""
 
 from __future__ import annotations
 
@@ -28,14 +29,17 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from thzlab_core.application.errors import JournalError
+from thzlab_core.application.bot import username
+from thzlab_core.application.errors import BotError, JournalError
 from thzlab_core.application.providers import CODEX_COMMAND, Kind, Provider
 from thzlab_core.domain.entry import normalize_label
 from thzlab_core.domain.info import JournalInfo
 
 from thzlab_gui import settings, theme
+from thzlab_gui.models.bot import BotModel, BotState
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
+from thzlab_gui.widgets.chips import ChipInput
 
 PROVIDER = Qt.UserRole + 1
 TAG = Qt.UserRole + 2
@@ -387,6 +391,142 @@ class TagsTab(QWidget):
         self.refresh(normalize_label(chosen) if isinstance(chosen, str) else None)
 
 
+BOT_HINT = (
+    "Фото страниц, присланные боту в Telegram, модель читает вместе и делает из них "
+    "черновики этого журнала — они ждут проверки здесь. Бот отвечает только людям "
+    "из списка; остальным не отвечает вовсе. Создайте бота у @BotFather и вставьте "
+    "его токен. Бот работает, пока открыто окно."
+)
+TOKEN_SAVED = "токен сохранён: оставьте пустым, чтобы не менять"
+TOKEN_NEW = "токен от @BotFather (хранится в связке ключей системы)"
+NOT_INSTALLED = (
+    "Бот не установлен: в этой сборке нет программы thzlab-bot "
+    "(из PyPI: uv tool install 'thzlab[all]')."
+)
+
+
+class BotTab(QWidget):
+    """The Telegram bot: its token, the people it talks to (Telegram usernames), whether
+    it starts with the window; started and stopped here, its state shown."""
+
+    def __init__(self, bot: BotModel):
+        super().__init__()
+        self._bot = bot
+        setup = bot.setup()
+        hint = QLabel(BOT_HINT)
+        hint.setWordWrap(True)
+        hint.setProperty("role", "muted")
+        self.token = QLineEdit()
+        self.token.setEchoMode(QLineEdit.Password)
+        self.admins = ChipInput(self._username, placeholder="username, Enter")
+        self.admins.set_values(setup.admins)
+        self.at_start = QCheckBox("Запускать вместе с окном")
+        self.at_start.setChecked(settings.flag(settings.BOT_AT_START, False))
+        form = QFormLayout()
+        form.addRow("Токен", self.token)
+        form.addRow("Кому отвечает", self.admins)
+        form.addRow("", self.at_start)
+        self.state = QLabel()
+        self.state.setWordWrap(True)
+        self.state.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.start = QPushButton(theme.icon("play"), "Запустить")
+        self.start.setProperty("accent", "true")
+        self.start.clicked.connect(self._start)
+        self.stop = QPushButton(theme.icon("stop"), "Остановить")
+        self.stop.clicked.connect(bot.stop)
+        self.restart = QPushButton(theme.icon("restart"), "Перезапустить")
+        self.restart.clicked.connect(self._restart)
+        self.forget = QPushButton(theme.icon("key-remove"), "Забыть токен")
+        self.forget.clicked.connect(bot.forget_token)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.forget)
+        buttons.addStretch(1)
+        buttons.addWidget(self.restart)
+        buttons.addWidget(self.stop)
+        buttons.addWidget(self.start)
+        self.result = QLabel()
+        self.result.setWordWrap(True)
+        self.result.setProperty("role", "muted")
+        layout = QVBoxLayout(self)
+        layout.addWidget(hint)
+        layout.addLayout(form)
+        layout.addWidget(self.state)
+        layout.addLayout(buttons)
+        layout.addWidget(self.result)
+        layout.addStretch(1)
+        bot.changed.connect(self.refresh)
+        self.refresh()
+
+    def save(self) -> None:
+        """The token typed, the people, starting with the window. Raises BotError for
+        a token or a name Telegram would not take (nothing is saved then)."""
+        typed = self.admins.field.text().strip()
+        names = [*self.admins.values, *([typed] if typed else [])]
+        setup = self._bot.save(self.token.text(), names)
+        self.admins.set_values(setup.admins)
+        self.admins.field.clear()
+        self.token.clear()
+        settings.set_flag(settings.BOT_AT_START, self.at_start.isChecked())
+
+    def refresh(self) -> None:
+        bot = self._bot
+        setup = bot.setup()
+        self.token.setPlaceholderText(TOKEN_SAVED if setup.has_token else TOKEN_NEW)
+        self.forget.setEnabled(setup.has_token)
+        self.start.setEnabled(bot.installed and not bot.running)
+        self.stop.setEnabled(bot.running)
+        self.restart.setEnabled(bot.running)
+        self.state.setText(state_text(bot))
+
+    def _start(self) -> None:
+        if self._saved():
+            self._bot.start()
+
+    def _restart(self) -> None:
+        if self._saved():
+            self._bot.restart()
+
+    def _saved(self) -> bool:
+        """The form saved and the bot can run with it; else `result` says why."""
+        try:
+            self.save()
+        except BotError as error:
+            self.result.setText(str(error))
+            return False
+        if not self._bot.setup().ready:
+            self.result.setText("Боту нужны токен и хотя бы один человек в списке.")
+            return False
+        self.result.clear()
+        return True
+
+    def _username(self, text: str) -> str:
+        """A name typed as a chip, as the bot compares it; empty (no chip) for one
+        Telegram would not take, told why."""
+        try:
+            name = username(text)
+        except BotError as error:
+            self.result.setText(str(error))
+            return ""
+        self.result.clear()
+        return name
+
+
+def state_text(bot: BotModel) -> str:
+    """How the bot is doing, for a person."""
+    if not bot.installed:
+        return NOT_INSTALLED
+    match bot.state:
+        case BotState.STARTING:
+            return "Запускается…"
+        case BotState.RUNNING:
+            return f"Работает: @{bot.username} — t.me/{bot.username}"
+        case BotState.STOPPING:
+            return "Перезапускается…" if bot.restarting else "Останавливается…"
+        case BotState.FAILED:
+            return f"Не работает: {bot.message}"
+    return "Остановлен."
+
+
 class UpdatesTab(QWidget):
     check_requested = Signal()
 
@@ -416,6 +556,7 @@ class SettingsDialog(QDialog):
         self,
         journal: JournalModel,
         providers: ProvidersModel,
+        bot: BotModel,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
@@ -425,13 +566,16 @@ class SettingsDialog(QDialog):
         self.models = ModelsTab(providers)
         self.journal_tab = JournalTab(journal.info)
         self.tags_tab = TagsTab(journal)
+        self.bot_tab = BotTab(bot)
         self.updates = UpdatesTab()
         self.updates.check_requested.connect(self.check_updates_requested)
         tabs = QTabWidget()
         tabs.addTab(self.models, "Модели")
         tabs.addTab(self.journal_tab, "Журнал")
         tabs.addTab(self.tags_tab, "Теги")
+        tabs.addTab(self.bot_tab, "Telegram")
         tabs.addTab(self.updates, "Обновления")
+        self.tabs = tabs
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -440,6 +584,12 @@ class SettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def accept(self) -> None:
+        try:
+            self.bot_tab.save()
+        except BotError as error:
+            self.tabs.setCurrentWidget(self.bot_tab)
+            QMessageBox.warning(self, "Telegram", str(error))
+            return
         # Onto the journal as it is now: the tags tab changed it already
         info = self.tags_tab.apply(self.journal_tab.apply(self._journal.info))
         if info != self._journal.info:

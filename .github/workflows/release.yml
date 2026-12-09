@@ -60,6 +60,9 @@ jobs:
           $listed = $LASTEXITCODE
           Pop-Location
           if ($listed -ne 0) { throw "thzlab-cli list exited with $listed" }
+          # thzlab-bot.exe, the window's Telegram bot, answers (no token: it stops there)
+          & dist\ThzLab\thzlab-bot.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "thzlab-bot --help exited with $LASTEXITCODE" }
 
       # The trimmed build's viewer draws an entry: QtWebEngine, its table and its
       # Mermaid diagram (on the runner's desktop: offscreen it loads no page)

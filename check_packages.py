@@ -8,7 +8,8 @@
 - thzlab alone is the command and the library without the window: no Qt comes
   with it, on the oldest and the newest Python; the thzlab command answers,
   makes a journal, and `from thzlab import open_journal` imports;
-- thzlab[all] brings every package at that version and they import;
+- thzlab[all] brings every package at that version, they import and the
+  thzlab-bot command answers;
 - uv tool install thzlab, and thzlab[all], give the thzlab command (uv links
   only the commands of the package it installs).
 
@@ -173,6 +174,7 @@ def check_all(built: Built, folder: Path, version: str) -> None:
     modules = [n.replace("-", "_") for n in built.wheels if n != "thzlab-gui"]
     env.python_runs("; ".join(f"import {m}" for m in [*modules, "thzlab_gui.version"]))
     env.command("thzlab", "--help")
+    env.command("thzlab-bot", "--help")
 
 
 def check_tool(built: Built, folder: Path, python: str, extras: str = "") -> None:

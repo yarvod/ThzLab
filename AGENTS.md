@@ -8,9 +8,10 @@ photo before it joins the journal. See `docs/architecture.md` for the design,
 
 ## Project Structure & Module Organization
 
-A uv workspace of four packages; dependencies point one way: gui → core ← cli, and `thzlab`
-(the PyPI meta-package) → core, cli. `uv run lint-imports` checks it (contracts in the root
-`pyproject.toml`).
+A uv workspace of five packages; dependencies point one way: gui → core ← cli, bot → core,
+and `thzlab` (the PyPI meta-package) → core, cli. Clients never import each other (the
+window starts the bot by its command) and only the bot imports aiogram. `uv run
+lint-imports` checks it (contracts in the root `pyproject.toml`).
 
 - `packages/thzlab-core` (`thzlab_core`): the journal without a window. No Qt, no threads of
   its own. Layers `compose.py` → `adapters/` → `application/` → `domain/`:
@@ -37,8 +38,10 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     entry found its own photos), `digitizing.py` (the parts of a reading, the attempts
     kept, what the model is told),
     `providers.py` (models that read pages, `Kind` API or Codex, and the chosen one; its own
-    ports `ProviderStore`, `Keys`),
-    `errors.py` (`JournalError`, `DigitizeError`, `ProviderError`).
+    ports `ProviderStore`, `Keys`), `bot.py` (the Telegram bot's `BotSettings`: its token
+    in the keyring, the usernames it talks to, `BotSetup.admits`, `username`; the events
+    its process tells the window, `Ready`/`Reading`/`Read`, one JSON line each),
+    `errors.py` (`JournalError`, `DigitizeError`, `ProviderError`, `BotError`).
   - `adapters/`: `files.py` (`entry.md` with YAML front matter in a fixed order, `data.json`
     derived on every save, `pages/`, `.history/`, `.trash/`, `inbox/`), `sqlite_index.py`
     (FTS5 `unicode61 remove_diacritics 2`, WAL, a connection per thread, facets, tables,
@@ -54,23 +57,33 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     entry spells a path, what is there, PDFs two levels down), `images.py` (Pillow + pillow-heif:
     EXIF orientation and time (else the name's), thumbnails, JPEG for the model,
     sha256 against re-imports),
-    `config.py` (`thzlab.toml`; the program's `providers.toml` in
-    `platformdirs.user_config_dir("ThzLab")`; keys in `keyring`, service `thzlab`; the
-    program's log file `program_log_file()`),
+    `config.py` (`thzlab.toml`; the program's `providers.toml` and `bot.toml` in
+    `platformdirs.user_config_dir("ThzLab")`; keys in `keyring`, service `thzlab`, the
+    bot's token under `thzlab-bot`; the program's log file `program_log_file()`),
     `atomic.py` (files written whole, for watchers and other processes), `clock.py`.
   - `compose.py`: the one place adapters become a `Journal`: `open_journal`, `init_journal`,
     `find_journal` (up from a folder), `open_providers`, `digitizer_for` (a provider's model
-    by its kind).
+    by its kind), `open_bot_settings`.
   - `prompts/digitize.md`: the model's instructions (package data; the journal's own
     instructions are appended).
 - `packages/thzlab-cli` (`thzlab_cli`): the command `thzlab` (`app.py`, argparse; `output.py`
   its plain and `--json` output): `init`, `add [--digitize]` (the photos together), `inbox`,
   `digitize`, `list`, `search`, `show [--md]`, `tables [--csv]`, `reindex`,
   `tags list|add|rename|remove|model on|off [--limit N]`, `attach`, `detach`,
-  `providers list|add [--codex]|remove|default|test`, `gui`; global `--journal`,
+  `providers list|add [--codex]|remove|default|test`, `bot show|token|admins|run`, `gui`;
+  global `--journal`,
   `--simulate`, `--json`, `-v` (the log to stderr: what the model was sent and answered);
-  `$THZLAB_JOURNAL`, `$THZLAB_CONFIG_DIR`. It finds the window by its entry point, never by
-  import.
+  `$THZLAB_JOURNAL`, `$THZLAB_CONFIG_DIR`. It finds the window and the bot by their entry
+  points, never by import.
+- `packages/thzlab-bot` (`thzlab_bot`): the Telegram bot on aiogram 3, a client of the core
+  like the command line: `app.py` (`thzlab-bot [--journal] [--simulate] [-v] [--child]`,
+  `serve`, `dispatcher_for`; `python -m thzlab_bot` is how the window starts it),
+  `parent.py` (`Parent`: events on stdout, stop when stdin closes; `Alone`: a terminal,
+  stopped by a signal), `access.py` (an outer middleware: only its people's updates reach
+  a handler, others get no answer), `batches.py` (a chat's photos gathered until
+  «Распознать»: Telegram never says an album ended), `reading.py` (photos → inbox → one
+  entry → `digitize`; what the chat and the window are told of it), `chat.py` (the router:
+  private chats, photos and photo files, the buttons).
 - `packages/thzlab-gui` (`thzlab_gui`): the window on PySide6 (+ QtWebEngine for the entry's
   text), laid out as `docs/interface.md` describes:
   - `app.py`: `main(argv)` with `--journal`, `--simulate`, `--quit-after N` (the release's
@@ -82,13 +95,16 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
   - `colors.py`, `theme.py`: the palette (dark, orange accent; teal only for "digitized")
     and the style sheet driven by widget properties, qtawesome icons; `settings.py`: every
     QSettings key (`QSettings.IniFormat`, user scope); `programs.py` (other programs: the
-    system's for a folder or a file, VS Code for a folder).
+    system's for a folder or a file, VS Code for a folder; how the bot starts,
+    `bot_command`).
   - `render.py` (no Qt): Markdown → HTML with markdown-it-py: GFM tables, doubts and search
     words highlighted, Mermaid drawn only by the local `web/vendor/mermaid.min.js`, else
     shown as code; dark CSS.
   - `models/` (QtCore only): `workers.py` (the thread pool; a job reports through its
     owner's signal and holds no QObject), `journal.py` (the open journal, its watchers on
-    `entries/` and `inbox/` → `sync()`), `search.py` (the query line),
+    `entries/` and `inbox/` → `sync()`; `written_elsewhere` for entries the bot says it
+    wrote), `bot.py` (`BotModel`: the bot's settings and its process, a `QProcess` child of
+    the window over its journal; stopped by closing its stdin, cut off after `STOP_MS`), `search.py` (the query line),
     `navigation.py` (a place = a screen + a query), `entries.py` (the list by day with
     snippets), `inbox.py`, `thumbnails.py`, `digitizing.py` (the queue: progress, Pause,
     Resume, Stop, Retry; reading again for review apart), `review.py` (a draft being checked,
@@ -119,13 +135,15 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     `photo_picker.py` (photos to add: of the inbox or from disk),
     `attempts_view.py` (what the model was told and answered),
     `log_view.py` (Help → the program's log), `tables_view.py`, `calendar_view.py`,
-    `settings_dialog.py` (models, journal, tags, updates), `update_dialog.py`, `welcome.py`.
+    `settings_dialog.py` (models, journal, tags, Telegram, updates), `update_dialog.py`,
+    `welcome.py`.
   - `updates.py` (the latest GitHub release: check, download, start the updater) and
     `updater.py` (standalone `updater.exe`: swaps the installed folder and restarts);
     `version.py` (the program's version as the tag spells it, `REPO_SLUG`).
 - `packages/thzlab` (`thzlab`): the PyPI meta-package: `from thzlab import open_journal`,
-  the command `thzlab`; extras `gui`, `all`.
+  the command `thzlab`; extras `gui`, `bot`, `all`.
 - Root: `main.py` (the built window's entry), `cli_main.py` (the built `thzlab-cli`),
+  `bot_main.py` (the built `thzlab-bot`),
   `updater.py` (the built `updater.exe`), `ThzLab.spec`, `build.sh`/`build.bat`,
   `release.py`, `check_packages.py`, `scripts/fetch_web_assets.py` (a pinned mermaid.js into
   `thzlab_gui/web/vendor/`, never committed), `assets/` (the pixel icon drawn by
@@ -184,6 +202,9 @@ restructure, or stop and ask.
   adds a model server (the key typed without echo, or `--key-stdin`, kept in the system
   keyring); `providers add codex --codex [--model M] [--command C]` adds Codex (no key:
   `codex login`); `providers test` checks it.
+- `uv run thzlab bot token` (typed without echo, or `--stdin`), `bot admins @alice @bob`,
+  `bot run` set up and run the Telegram bot without the window; in the window: Settings →
+  Telegram.
 - `uv run pytest` runs all tests (GUI tests offscreen); `uv run pytest packages/thzlab-core`
   for one package.
 - `uv run lint-imports` checks the boundaries; `uvx pre-commit run --all-files` runs Black,
@@ -191,7 +212,8 @@ restructure, or stop and ask.
 - `uv run python scripts/fetch_web_assets.py` puts mermaid.js into the viewer (the build and
   CI run it; without it diagrams show as code).
 - `sh build.sh` / `build.bat` build the PyInstaller distribution into `dist/ThzLab/`:
-  `ThzLab` (the window) and `thzlab-cli` (console) over one `_internal`, and `updater`.
+  `ThzLab` (the window), `thzlab-cli` (console) and `thzlab-bot` (the window's Telegram
+  bot) over one `_internal`, and `updater`.
   `ThzLab.spec` keeps out what PyInstaller's PySide6 hooks bring and no window loads (QML
   plugins and the Qt modules they link, Qt's translations, Chromium's locales but en-US
   and ru, its devtools, the PDF and virtual-keyboard plugins); QtWebEngine's own libraries
@@ -238,8 +260,10 @@ short and for the non-obvious (a model's or a library's behaviour, a file-format
 Tests live next to each package (`packages/*/tests`, `test_*.py`, pytest); `tests/` at the
 root checks the whole repository. Tests never touch the network or the real keyring: the
 simulated model, a local fake API for `openai_digitizer`, a fake ACP agent
-(`packages/thzlab-core/tests/fake_acp.py`) for `codex_digitizer`, `tmp_path` journals; other
-programs (`thzlab_gui.programs`) are never started. GUI tests run
+(`packages/thzlab-core/tests/fake_acp.py`) for `codex_digitizer`, a Telegram of the tests
+(an aiogram session, `packages/thzlab-bot/tests/conftest.py`) for the bot, a fake bot
+program (`packages/thzlab-gui/tests/fake_bot.py`) for the window's child process,
+`tmp_path` journals; other programs (`thzlab_gui.programs`) are never started. GUI tests run
 offscreen and keep QtWebEngine out (the HTML of `render.py` is tested instead). Waits are on
 a condition, never on a fixed time.
 

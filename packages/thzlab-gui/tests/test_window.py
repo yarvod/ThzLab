@@ -3,8 +3,10 @@ reviewed beside them, accepted, found; the sidebar, the tables, the settings."""
 
 import csv
 import shutil
+import sys
 from dataclasses import replace
 from datetime import date, datetime
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -31,15 +33,18 @@ from PySide6.QtWidgets import (
 from thzlab_core.adapters.config import program_log_file
 from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.application import journal as journal_module
+from thzlab_core.application.bot import Read
 from thzlab_core.application.providers import CODEX_COMMAND
 from thzlab_core.application.providers import Kind as ProviderKind
-from thzlab_core.compose import open_providers
+from thzlab_core.compose import open_bot_settings, open_journal, open_providers
 from thzlab_core.domain.aggregate import to_csv
 from thzlab_core.domain.attachment import Kind
 from thzlab_core.domain.entry import Status
 from thzlab_gui import programs, settings
 from thzlab_gui.app import Application, chosen_journal, parse_args
 from thzlab_gui.main_window import MainWindow
+from thzlab_gui.models.bot import BotModel, BotState
+from thzlab_gui.models.entries import EntryRow
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
@@ -57,13 +62,18 @@ class NoNetwork:
         raise AssertionError(f"the tests asked the network for {url}")
 
 
-def opened(journal, log_file=None) -> MainWindow:
+FAKE_BOT = [sys.executable, str(Path(__file__).with_name("fake_bot.py")), "waits"]
+BOT_TOKEN = "123456789:" + "A" * 35
+
+
+def opened(journal, log_file=None, bot_command=None) -> MainWindow:
     made = MainWindow(
         JournalModel(journal),
         ProvidersModel(open_providers()),
         UpdateCheck(http=NoNetwork()),
         html_view=TextView,
         log_file=log_file,
+        bot=BotModel(open_bot_settings(), bot_command, journal.root),
     )
     made.show()
     made.activateWindow()  # shortcuts of a view answer only in the active window
@@ -312,6 +322,116 @@ def test_codex_set_up_in_settings_needs_no_key(window):
     assert models.form.isRowVisible(models.base_url)
     assert not models.form.isRowVisible(models.command)
     dialog.reject()
+
+
+def test_the_telegram_bot_set_up_in_settings_starts_and_stops(app, journal):
+    window = opened(journal, bot_command=FAKE_BOT)
+    try:
+        dialog = window.open_settings()
+        tab = dialog.bot_tab
+        assert "@BotFather" in tab.token.placeholderText()
+        tab._start()  # nothing set up yet
+        assert "токен" in tab.result.text() and not window.bot.running
+        assert not tab.restart.isEnabled() and not tab.stop.isEnabled()
+
+        tab.token.setText(BOT_TOKEN)
+        tab.admins.field.setText("@Alice_Lab")
+        tab.admins._take_field()
+        tab.admins.field.setText("b o b")  # not a Telegram username: no chip
+        tab.admins._take_field()
+        assert tab.admins.values == ("alice_lab",)
+        assert "not a Telegram username" in tab.result.text()
+        tab.admins.field.setText("bob_lab")  # typed, Enter not pressed: taken too
+        tab._start()
+        wait_until(lambda: window.bot.state is BotState.RUNNING)
+
+        assert open_bot_settings().token() == BOT_TOKEN
+        assert window.bot.setup().admins == ("alice_lab", "bob_lab")
+        assert "Работает: @thzlab_test_bot" in tab.state.text()
+        assert tab.token.text() == "" and "сохранён" in tab.token.placeholderText()
+        assert window._bot_label.text() == "бот @thzlab_test_bot"
+        assert tab.restart.isEnabled() and not tab.start.isEnabled()
+        first = window.bot._process.processId()
+        tab.restart.click()
+        assert "Перезапускается" in tab.state.text()
+        assert window._bot_label.text() == "бот: перезапускается"
+        wait_until(
+            lambda: window.bot.state is BotState.RUNNING
+            and window.bot._process.processId() != first
+        )
+        tab.stop.click()
+        wait_until(lambda: window.bot.state is BotState.OFF)
+        assert window._bot_label.isHidden()
+        tab.at_start.setChecked(True)
+        dialog.accept()
+        assert settings.flag(settings.BOT_AT_START, False)
+    finally:
+        closed(window)
+
+
+def test_a_token_not_telegrams_keeps_the_settings_open(app, journal, monkeypatch):
+    window = opened(journal, bot_command=FAKE_BOT)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[-1]))
+    try:
+        dialog = window.open_settings()
+        dialog.open()
+        dialog.bot_tab.token.setText("123:short")
+        dialog.journal_tab.name.setText("Не сохранится")
+
+        dialog.accept()
+
+        assert warned and "not a bot's token" in warned[0]
+        assert dialog.isVisible() and dialog.tabs.currentWidget() is dialog.bot_tab
+        assert journal.info.name == "Тест"
+        dialog.reject()
+    finally:
+        closed(window)
+
+
+def test_the_bot_starts_with_the_window_and_stops_as_it_closes(app, journal):
+    open_bot_settings().save(["alice_lab"], BOT_TOKEN)
+    settings.set_flag(settings.BOT_AT_START, True)
+    window = opened(journal, bot_command=FAKE_BOT)
+    bot = window.bot
+    try:
+        wait_until(lambda: bot.state is BotState.RUNNING)
+    finally:
+        closed(window)
+
+    assert not bot.running and bot.state is BotState.OFF
+
+
+def listed(window) -> dict:
+    """The entries the window's list shows, by id."""
+    rows = window.entries._rows
+    return {row.entry.id: row.entry for row in rows if isinstance(row, EntryRow)}
+
+
+def test_drafts_the_bot_made_reach_the_window(app, journal, photo):
+    window = opened(journal)
+    bot_process = open_journal(
+        journal.root, simulate=True
+    )  # the journal, as the bot has it
+    try:
+        added = bot_process.add_to_inbox(
+            [photo("p.jpg", datetime(2026, 12, 8, 14, 30))]
+        )
+        entry = bot_process.create_entry(added)
+        drafts = bot_process.digitize(entry.id)
+        # The watcher of entries/ finds nothing new: the bot's process indexed them
+        window.journal.sync()
+        assert entry.id not in listed(window)
+
+        window.bot.told.emit(Read("alice_lab", [draft.id for draft in drafts]))
+
+        assert all(listed(window)[d.id].status is Status.DRAFT for d in drafts)
+        assert window.statusBar().currentMessage() == (
+            f"Бот: от @alice_lab черновиков {len(drafts)}"
+        )
+    finally:
+        bot_process.close()
+        closed(window)
 
 
 def test_tags_made_renamed_and_deleted_in_settings(window, journal, monkeypatch):

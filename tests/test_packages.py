@@ -47,8 +47,14 @@ def pins(project: dict) -> Dict[str, str]:
     }
 
 
-def test_the_packages_are_the_four_of_thzlab():
-    assert set(BY_NAME) == {"thzlab", "thzlab-cli", "thzlab-core", "thzlab-gui"}
+def test_the_packages_are_the_five_of_thzlab():
+    assert set(BY_NAME) == {
+        "thzlab",
+        "thzlab-bot",
+        "thzlab-cli",
+        "thzlab-core",
+        "thzlab-gui",
+    }
 
 
 def test_every_package_has_the_version_of_the_program():
@@ -118,9 +124,15 @@ def closure(name: str) -> Set[str]:
     return found
 
 
-def test_thzlab_alone_brings_no_window():
+def test_thzlab_alone_brings_no_window_and_no_bot():
     brought = closure("thzlab")
     assert {"thzlab", "thzlab-cli", "thzlab-core"} <= brought
+    assert not brought & {"thzlab-gui", "pyside6", "qtawesome", "thzlab-bot", "aiogram"}
+
+
+def test_the_bot_brings_no_window():
+    brought = closure("thzlab-bot")
+    assert {"thzlab-bot", "thzlab-core", "aiogram"} <= brought
     assert not brought & {"thzlab-gui", "pyside6", "qtawesome"}
 
 

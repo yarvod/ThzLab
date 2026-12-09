@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 from thzlab_cli import app
 from thzlab_cli.app import main
@@ -221,3 +222,36 @@ def test_the_output_is_utf8_whatever_encoding_the_pipe_was_given(tmp_path):
     )
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     assert "Журнал" in done.stdout.decode("utf-8")
+
+
+BOT_TOKEN = "123456789:" + "A" * 35
+
+
+def test_the_telegram_bot_set_up_from_the_terminal(capsys, monkeypatch, isolated):
+    assert run(capsys, "bot", "show")[1] == "token: none\ntalks to: nobody\n"
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(BOT_TOKEN + "\n"))
+    assert run(capsys, "bot", "token", "--stdin")[0] == 0
+    code, out, _ = run(capsys, "bot", "admins", "@Alice_Lab", "bob_lab")
+    assert code == 0 and out == "talks to: @alice_lab, @bob_lab\n"
+
+    code, out, _ = run(capsys, "--json", "bot", "show")
+    assert json.loads(out) == {"admins": ["alice_lab", "bob_lab"], "has_token": True}
+    assert isolated.keys[("thzlab-bot", "telegram")] == BOT_TOKEN
+    assert BOT_TOKEN not in "".join(
+        f.read_text(encoding="utf-8")
+        for f in (Path(os.environ["THZLAB_CONFIG_DIR"])).iterdir()
+    )
+
+    code, _, err = run(capsys, "bot", "admins", "b o b")
+    assert code == 1 and "not a Telegram username" in err
+    assert run(capsys, "bot", "token", "--forget")[0] == 0
+    assert run(capsys, "bot", "show")[1].startswith("token: none")
+
+
+def test_the_bot_run_from_the_terminal_needs_its_token(tmp_path, capsys):
+    run(capsys, "init", "journal")
+
+    code, _, err = run(capsys, "--journal", str(tmp_path / "journal"), "bot", "run")
+
+    assert code == 1 and "the bot has no token" in err
