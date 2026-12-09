@@ -16,6 +16,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
 from thzlab_core.adapters.config import program_log_file
 from thzlab_core.adapters.simulated import SimulatedDigitizer
+from thzlab_core.application import journal as journal_module
 from thzlab_core.application.providers import CODEX_COMMAND
 from thzlab_core.application.providers import Kind as ProviderKind
 from thzlab_core.compose import open_providers
@@ -30,6 +31,7 @@ from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
 from thzlab_gui.screens import Screen
 from thzlab_gui.views import entry_view, review_view
+from thzlab_gui.views.attempts_view import attempt_title
 from thzlab_gui.views.entry_view import REPORTS_TAB
 from thzlab_gui.widgets.image_viewer import ImageViewer
 from thzlab_gui.widgets.html_view import TextView
@@ -84,10 +86,44 @@ def digitized(window, photo, count=2):
     ]
     window.import_photos(photos)
     assert window.screen is Screen.INBOX
-    (group,) = window.inbox_view.groups
-    assert len(group.items()) == count
-    group.digitize.emit(group.items(), True)
+    assert len(window.inbox_view.items()) == count
+    window.inbox_view.digitize_button.click()
     wait_until(lambda: window.queue.pending == 0)
+
+
+def test_the_inbox_sends_every_photo_or_those_chosen(window, journal, photo):
+    window.import_photos(
+        [photo(f"p{i}.jpg", datetime(2026, 12, 8, 14, 30 + i)) for i in range(3)]
+    )
+    view = window.inbox_view
+    assert view.digitize_button.text() == "Распознать все"
+    view.photos.item(1).setSelected(True)
+    assert view.digitize_button.text() == "Распознать выбранные (1)"
+
+    view.digitize_button.click()
+    wait_until(lambda: window.queue.pending == 0)
+
+    assert window.inbox.count == 2
+    (entry_id,) = window.entries.entry_ids()
+    assert len(journal.entry(entry_id).images) == 1
+    view.digitize_button.click()  # nothing chosen now: all of them
+    wait_until(lambda: window.queue.pending == 0)
+    assert window.inbox.count == 0 and len(window.entries.entry_ids()) == 2
+
+
+def test_tags_the_journal_has_not_are_marked_on_review(window, journal, photo):
+    journal.update_info(replace(journal.info, model_tags=True, model_tags_limit=2))
+    journal.add_tag("sis")
+    digitized(window, photo)
+    window.sidebar.open_place("review")
+    tags = window.review_view.metadata.tags
+    assert tags.values == ("sis", "iv")
+    assert tags.marked == {"iv"}  # the model made it
+
+    tags.remove("iv")
+    assert tags.marked == set()
+    tags.add("Шум ПЧ")
+    assert tags.marked == {"шум-пч"}  # typed by a person, new to the journal too
 
 
 def test_photos_to_a_reviewed_entry_found_by_search(window, journal, photo):
@@ -125,7 +161,7 @@ def test_photos_to_a_reviewed_entry_found_by_search(window, journal, photo):
 
 
 def test_sidebar_items_add_and_take_away_filters(window, journal, photo):
-    journal.update_info(replace(journal.info, model_tags=True))
+    journal.update_info(replace(journal.info, model_tags=True, model_tags_limit=2))
     digitized(window, photo, count=1)
 
     window.sidebar.open_place("tag:sis")
@@ -220,12 +256,14 @@ def test_settings_keep_servers_and_the_journal(window, journal, monkeypatch):
     tab = dialog.journal_tab
     tab.name.setText("Лаборатория SIS")
     tab.instructions.setPlainText("Vb — напряжение смещения")
+    assert not dialog.tags_tab.limit.isEnabled()
     dialog.tags_tab.model_tags.setChecked(True)
+    dialog.tags_tab.limit.setValue(2)
     dialog.accept()
 
     assert journal.info.name == "Лаборатория SIS"
     assert journal.info.instructions == "Vb — напряжение смещения"
-    assert journal.info.model_tags
+    assert journal.info.model_tags and journal.info.model_tags_limit == 2
 
 
 def test_codex_set_up_in_settings_needs_no_key(window):
@@ -333,9 +371,23 @@ def test_the_models_answers_open_from_the_entry_and_the_review(window, photo):
     assert '"summary"' in dialog.read.toPlainText()
     assert "[photo 1: JPEG" in dialog.prompt.toPlainText()
     assert (
-        "Split them into entries: one per date written." in dialog.prompt.toPlainText()
+        "Split them into entries, one per date written" in dialog.prompt.toPlainText()
     )
     dialog.reject()
+
+
+def test_a_reading_in_parts_shows_each_part(window, journal, photo, monkeypatch):
+    monkeypatch.setattr(journal_module, "PAGES_PER_READING", 1)
+    digitized(window, photo, count=2)
+    (item,) = window.queue.items
+    for part, draft_id in enumerate(item.drafts, 1):  # a draft of each photo
+        dialog = window.show_attempts(draft_id)
+        assert dialog.list.count() == 1  # the part that read its photo
+        assert dialog.list.item(0).text() == attempt_title(
+            journal.attempts(draft_id)[0]
+        )
+        assert f"часть {part} из 2" in dialog.list.item(0).text()
+        dialog.reject()
 
 
 def test_the_review_says_the_drafts_date_and_which_entry_of_its_photos_it_is(
@@ -633,14 +685,25 @@ def test_the_review_tells_what_the_model_found_of_the_pages(
     digitized(window, photo)
     window.sidebar.open_place("review")
     review = window.review_view
+    entry_id = review.model.entry.id
+    # A new draft gets its photos in the order the model found
+    assert journal.entry(entry_id).images == ("pages/p2.jpg", "pages/p1.jpg")
+    assert [n.kind for n in review.notes.shown] == ["goes_on"]
+
+    # Read again, the model finds them the other way round once more
+    shown = []
+    monkeypatch.setattr(
+        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
+    )
+    review.model.redigitize()
+    wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
     assert [n.kind for n in review.notes.shown] == ["order", "goes_on"]
     assert "2, 1" in review.notes.shown[0].text
 
     review.notes.buttons["order"].click()
 
-    entry_id = review.model.entry.id
-    assert journal.entry(entry_id).images == ("pages/p2.jpg", "pages/p1.jpg")
-    assert review.model.entry.images == ("pages/p2.jpg", "pages/p1.jpg")
+    assert journal.entry(entry_id).images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert review.model.entry.images == ("pages/p1.jpg", "pages/p2.jpg")
     assert not review.model.dirty  # the order is kept at once, as the pages are
     assert [n.kind for n in review.notes.shown] == ["goes_on"]
 
@@ -650,10 +713,7 @@ def test_the_review_tells_what_the_model_found_of_the_pages(
         QFileDialog, "getOpenFileNames", lambda *a, **k: ([str(later)], "")
     )
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer())
-    shown = []
-    monkeypatch.setattr(
-        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
-    )
+    shown.clear()
     review.notes.buttons["goes_on"].click()
     assert review.notes.shown[0].kind == "stale"  # added since the reading
     wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)

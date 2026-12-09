@@ -60,6 +60,7 @@ JOIN_TIP = (
     "она прочтётся заново со всеми страницами, а черновик уйдёт в корзину журнала."
 )
 NO_CANDIDATES = "Нет записей, снятых в те же дни"
+NEW_TAG = "Такого тега в журнале ещё нет: он появится, когда вы примете запись."
 STALE = (
     "Страницы менялись после того, как модель их прочла (добавлены или переставлены): "
     "распознайте заново, чтобы она прочла их все по порядку."
@@ -148,7 +149,7 @@ class _Metadata(QWidget):
         self.date.setPlaceholderText("ГГГГ-ММ-ДД")
         self.date.textEdited.connect(self._date_edited)
         self.tags = ChipInput(normalize_label, "true", "тег, Enter")
-        self.tags.changed.connect(lambda v: model.edit(tags=v))
+        self.tags.changed.connect(self._tags_edited)
         self.summary = QPlainTextEdit()
         self.summary.setFixedHeight(80)
         self.summary.textChanged.connect(
@@ -170,9 +171,14 @@ class _Metadata(QWidget):
         self._mark(self.date, False)
         self.tags.set_words(self._navigation.tags_of_journal)
         self.tags.set_values(entry.tags)
+        self.tags.mark(self._model.new_tags(), NEW_TAG)
         self.summary.setPlainText(entry.summary)
         for blocker in blockers:
             blocker.unblock()
+
+    def _tags_edited(self, tags: tuple[str, ...]) -> None:
+        self._model.edit(tags=tags)
+        self.tags.mark(self._model.new_tags(), NEW_TAG)
 
     def _date_edited(self, text: str) -> None:
         value = parse_date(text)

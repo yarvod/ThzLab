@@ -1,5 +1,5 @@
-"""Photos in the inbox, grouped as the entries they likely are, and what becomes of them:
-an entry read by the model, or the trash."""
+"""Photos in the inbox, in the order taken, and what becomes of them: sent to the model
+together, which makes as many entries of them as it finds; or the trash."""
 
 from __future__ import annotations
 
@@ -25,32 +25,28 @@ class InboxModel(QObject):
         super().__init__(parent)
         self._journal = journal
         self._queue = queue
-        self.groups: list[tuple[InboxItem, ...]] = []
+        self.items: list[InboxItem] = []
         journal.inbox_changed.connect(self.refresh)
         self.refresh()
 
     @property
     def count(self) -> int:
-        return sum(len(group) for group in self.groups)
+        return len(self.items)
 
     def refresh(self) -> None:
-        self.groups = self._journal.journal.suggest_groups()
+        self.items = self._journal.journal.inbox()
         self.changed.emit()
 
     def import_paths(self, paths: Iterable[Path]) -> int:
         """Copy photos (and folders of them) in; how many were new."""
         return len(self._journal.import_photos(paths))
 
-    def digitize(self, items: Sequence[InboxItem], together: bool) -> list[str]:
-        """The photos as one entry (their order its pages), or an entry each; every new
-        entry goes to the model. The ids of the entries made."""
-        batches = [tuple(items)] if together else [(item,) for item in items]
-        made = []
-        for batch in batches:
-            entry = self._journal.create_entry(batch)
-            self._queue.digitize(entry.id)
-            made.append(entry.id)
-        return made
+    def digitize(self, items: Sequence[InboxItem]) -> str:
+        """The photos to the model together, in this order: it makes as many entries of
+        them as it finds, each with its own photos. The id of the entry they wait in."""
+        entry = self._journal.create_entry(items)
+        self._queue.digitize(entry.id)
+        return entry.id
 
     def discard(self, items: Sequence[InboxItem]) -> None:
         self._journal.discard(items)

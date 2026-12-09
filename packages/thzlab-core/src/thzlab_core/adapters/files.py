@@ -118,6 +118,11 @@ class FileStore:
             names.append(f"{PAGES}/{target.name}")
         return tuple(names)
 
+    def remove_pages(self, entry_id: str, images: Sequence[str]) -> None:
+        folder = self.entry_dir(entry_id)
+        for image in images:
+            (folder / image).unlink()
+
     def page_files(self) -> list[Path]:
         if not self._entries.is_dir():
             return []

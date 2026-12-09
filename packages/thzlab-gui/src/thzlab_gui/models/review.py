@@ -14,7 +14,8 @@ from thzlab_core.domain.digitized import (
     Attempt,
     DigitizedEntry,
     ReadingNotes,
-    last_read,
+    combined,
+    last_reading,
     notes,
 )
 from thzlab_core.domain.entry import Entry, EntrySummary, Status
@@ -47,7 +48,9 @@ class ReviewModel(QObject):
         self._drafts = True
         self.original: Entry | None = None
         self.entry: Entry | None = None
-        self._read: Attempt | None = None  # the model's last reading of its pages
+        # The model's last reading of its pages: one question, or the parts of one
+        self._reading: tuple[Attempt, ...] = ()
+        self._known: frozenset[str] = frozenset()  # the tags the journal knows
         queue.proposed.connect(self._proposal_came)
         queue.failed.connect(self._failed)
         queue.digitized.connect(self._draft_came)
@@ -89,14 +92,28 @@ class ReviewModel(QObject):
     def found(self) -> tuple[DigitizedEntry, ...]:
         """The entries the model found on this entry's photos the last time it read
         them, one per date, in the order written; this entry is one of them."""
-        return tuple(self._read.answer.entries) if self._read is not None else ()
+        if self.entry is None:
+            return ()
+        mine = set(self.entry.images)
+        return tuple(
+            found.read
+            for found in combined(self._reading, self.entry.images)
+            if mine & set(found.pages)
+        )
 
     def notes(self) -> ReadingNotes:
         """What the model's last reading tells of the entry and its pages now: a page
         missing after them or before them, their order, a reading out of date."""
         if self.entry is None:
             return ReadingNotes()
-        return notes(self.entry, self._read)
+        return notes(self.entry, self._reading)
+
+    def new_tags(self) -> tuple[str, ...]:
+        """The entry's tags the journal does not know yet: the model made them, or a
+        person typed them. They join the journal's when the entry is accepted."""
+        if self.entry is None:
+            return ()
+        return tuple(tag for tag in self.entry.tags if tag not in self._known)
 
     @property
     def may_join(self) -> bool:
@@ -229,12 +246,13 @@ class ReviewModel(QObject):
     def _load(self, entry_id: str | None) -> None:
         if entry_id is None:
             self.original = self.entry = None
-            self._read = None
+            self._reading = ()
             self.opened.emit()
             self.finished.emit()
             return
         self.original = self.entry = self._journal.journal.entry(entry_id)
-        self._read = last_read(self._journal.journal.attempts(entry_id))
+        self._reading = last_reading(self._journal.journal.attempts(entry_id))
+        self._known = frozenset(self._journal.journal.known_tags())
         self.opened.emit()
 
     def _pages_now(self, images: tuple[str, ...]) -> None:
@@ -268,7 +286,7 @@ class ReviewModel(QObject):
 
     def _proposal_came(self, entry_id: str, entry: Entry) -> None:
         if self.entry is not None and entry_id == self.entry.id:
-            self._read = last_read(self._journal.journal.attempts(entry_id))
+            self._reading = last_reading(self._journal.journal.attempts(entry_id))
             self.edited.emit()
             self.proposed.emit(entry)
 

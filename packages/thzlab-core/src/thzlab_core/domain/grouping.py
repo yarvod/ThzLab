@@ -1,15 +1,12 @@
-"""Photos of the inbox, when they were taken, and which of them are likely one entry."""
+"""Photos of the inbox and when they were taken: the order they go to the model in."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
-
-# Pages of one entry are photographed one after another
-DEFAULT_GAP = timedelta(minutes=10)
 
 # The time phones, cameras and messengers write into a photo's name: a date, year first
 # with one separator or none, then maybe a time (milliseconds after it are let be)
@@ -66,16 +63,3 @@ def time_in_name(name: str) -> datetime | None:
 def in_order(items: Iterable[InboxItem]) -> list[InboxItem]:
     """Photos in the order taken; taken at one time, by name."""
     return sorted(items, key=lambda item: (item.taken_at, item.name))
-
-
-def suggest_groups(
-    items: list[InboxItem] | tuple[InboxItem, ...], gap: timedelta = DEFAULT_GAP
-) -> list[tuple[InboxItem, ...]]:
-    """Photos in the order taken, split where more than `gap` passed between two."""
-    groups: list[list[InboxItem]] = []
-    for item in in_order(items):
-        if groups and item.taken_at - groups[-1][-1].taken_at <= gap:
-            groups[-1].append(item)
-        else:
-            groups.append([item])
-    return [tuple(group) for group in groups]

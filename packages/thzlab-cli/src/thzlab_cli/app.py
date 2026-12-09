@@ -1,7 +1,7 @@
 """`thzlab`: the journal from a terminal and from scripts.
 
     thzlab init ~/journal --name "SIS lab"
-    thzlab add IMG_0412.HEIC IMG_0413.HEIC --digitize --one-entry
+    thzlab add ~/Pictures/journal-2026-12-08/ --digitize
     thzlab search "#iv from:2026-11 смеситель"
     thzlab tables "#iv" --csv > iv.csv
     thzlab attach 2026-12-08-7f3a9c ~/ThzDAQ/data/2026-12-08
@@ -85,12 +85,10 @@ def _parser() -> argparse.ArgumentParser:
     )
     add.add_argument("photos", nargs="+", type=Path)
     add.add_argument(
-        "--digitize", action="store_true", help="make entries of them and read them"
-    )
-    add.add_argument(
-        "--one-entry",
+        "--digitize",
         action="store_true",
-        help="all photos are one entry (else: by when taken)",
+        help="read them together: the model makes as many entries as it finds, "
+        "each with its own photos",
     )
     add.add_argument(
         "--provider", help="the model server (the default one if not given)"
@@ -154,6 +152,9 @@ def _parser() -> argparse.ArgumentParser:
         "model", help="whether the model may make tags of its own"
     )
     tag_model.add_argument("allowed", choices=("on", "off"))
+    tag_model.add_argument(
+        "--limit", type=int, help="at most this many new tags an entry (1 if not given)"
+    )
     tag_model.set_defaults(run=_tags_model)
 
     attach = commands.add_parser(
@@ -240,19 +241,15 @@ def _add(args: argparse.Namespace) -> int:
     print(f"{len(added)} photo(s) in the inbox")
     if not args.digitize or not added:
         return 0
-    groups = [tuple(added)] if args.one_entry else journal.suggest_groups(added)
-    failures = 0
-    for group in groups:
-        entry = journal.create_entry(group)
-        try:
-            drafts = journal.digitize(entry.id, args.provider, args.hint)
-        except DigitizeError as error:
-            failures += 1
-            print(f"{entry.id}  failed: {error}", file=sys.stderr)
-            continue
-        for draft in drafts:
-            print(output.entry_line(journal.summary(draft.id)))
-    return 1 if failures else 0
+    entry = journal.create_entry(added)
+    try:
+        drafts = journal.digitize(entry.id, args.provider, args.hint)
+    except DigitizeError as error:
+        print(f"{entry.id}  failed: {error}", file=sys.stderr)
+        return 1
+    for draft in drafts:
+        print(output.entry_line(journal.summary(draft.id)))
+    return 0
 
 
 def _inbox(args: argparse.Namespace) -> int:
@@ -261,7 +258,7 @@ def _inbox(args: argparse.Namespace) -> int:
     if args.json:
         print(output.to_json(items))
     elif items:
-        print("\n".join(output.inbox_lines(journal.suggest_groups(items))))
+        print("\n".join(output.inbox_lines(items)))
     else:
         print("the inbox is empty")
     return 0
@@ -337,14 +334,27 @@ def _tags_list(args: argparse.Namespace) -> int:
     journal = _journal(args)
     tags = journal.tags()
     if args.json:
-        print(output.to_json({"model_tags": journal.info.model_tags, "tags": tags}))
+        info = journal.info
+        print(
+            output.to_json(
+                {
+                    "model_tags": info.model_tags,
+                    "model_tags_limit": info.model_tags_limit,
+                    "tags": tags,
+                }
+            )
+        )
         return 0
     for tag in tags:
         print(f"#{tag.value}  {tag.count}")
     if not tags:
         print("no tags")
-    allowed = "may" if journal.info.model_tags else "may not"
-    print(f"(the model {allowed} make tags of its own)")
+    info = journal.info
+    print(
+        f"(the model may make up to {info.model_tags_limit} tag(s) of its own an entry)"
+        if info.model_tags
+        else "(the model may not make tags of its own)"
+    )
     return 0
 
 
@@ -367,7 +377,12 @@ def _tags_remove(args: argparse.Namespace) -> int:
 
 def _tags_model(args: argparse.Namespace) -> int:
     journal = _journal(args)
-    journal.update_info(replace(journal.info, model_tags=args.allowed == "on"))
+    info = replace(journal.info, model_tags=args.allowed == "on")
+    if args.limit is not None:
+        if args.limit < 1:
+            raise JournalError("--limit is 1 or more")
+        info = replace(info, model_tags_limit=args.limit)
+    journal.update_info(info)
     return 0
 
 

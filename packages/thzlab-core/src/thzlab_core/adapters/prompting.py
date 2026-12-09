@@ -34,7 +34,8 @@ def told(context: DigitizeContext, pages: int) -> str:
     """What the model is told besides the photos."""
     lines = [
         f"The {pages} photo(s) are pages of the paper journal, numbered from 1 in the "
-        "order photographed. Split them into entries: one per date written.",
+        "order photographed. Split them into entries, one per date written, each "
+        "with the photos it is on.",
         context.tags_rule(),
     ]
     if context.hint:
@@ -43,7 +44,7 @@ def told(context: DigitizeContext, pages: int) -> str:
 
 
 def caption(number: int) -> str:
-    """What goes before a photo: its number, as `page_order` names it."""
+    """What goes before a photo: its number, as `pages` and `page_order` name it."""
     return f"Photo {number}:"
 
 

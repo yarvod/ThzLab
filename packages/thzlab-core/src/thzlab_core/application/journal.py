@@ -14,12 +14,12 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import msgspec
-
 from thzlab_core.application.digitizing import (
+    Part,
     context_for,
     failed,
     journal_tags,
+    parts_of,
     succeeded,
 )
 from thzlab_core.application.errors import (
@@ -42,11 +42,11 @@ from thzlab_core.domain.attachment import Attachment
 from thzlab_core.domain.digitized import (
     Attempt,
     DigitizeContext,
-    Digitization,
-    Digitized,
-    DigitizedEntry,
+    Found,
     apply,
-    last_read,
+    combined,
+    kept_as,
+    last_reading,
     notes,
     page_date,
     pick,
@@ -59,17 +59,15 @@ from thzlab_core.domain.entry import (
     merge_labels,
     normalize_label,
 )
-from thzlab_core.domain.grouping import (
-    DEFAULT_GAP,
-    InboxItem,
-    in_order,
-    suggest_groups,
-)
+from thzlab_core.domain.grouping import InboxItem, in_order
 from thzlab_core.domain.ids import new_entry_id
 from thzlab_core.domain.info import JournalInfo, SavedSearch
 from thzlab_core.domain.query import Facet, Facets, Hit, Query, TableRef, parse
 
 DEFAULT_LIMIT = 200
+# Photos one question to the model is about: more are read in parts, one after another
+# (a model reads a few pages well, and its answer for many would run past its limit)
+PAGES_PER_READING = 8
 # An entry that goes on from another was made from photos of the same import, about the
 # same time: the entries it may go on from are looked for among those made this close
 JOIN_WINDOW = timedelta(days=1)
@@ -155,6 +153,13 @@ class Journal:
 
     # Tags
 
+    def known_tags(self) -> tuple[str, ...]:
+        """The tags the model is told of and chooses among: those a person made and
+        those of reviewed entries. A tag the model made joins them when a person
+        accepts an entry with it."""
+        reviewed = self._index.facets(Query(status=Status.REVIEWED))
+        return journal_tags(self._info, reviewed)
+
     def tags(self) -> list[Facet]:
         """The journal's tags and how many entries have each: those of its entries, the
         most used first, then those a person made that no entry has yet."""
@@ -217,12 +222,6 @@ class Journal:
                 added.append(self._images.describe(self._inbox.add(path)))
             return added
 
-    def suggest_groups(
-        self, items: Sequence[InboxItem] | None = None, gap: timedelta = DEFAULT_GAP
-    ) -> list[tuple[InboxItem, ...]]:
-        """Which photos are likely one entry: taken one after another."""
-        return suggest_groups(list(self.inbox() if items is None else items), gap)
-
     def discard(self, items: Iterable[InboxItem]) -> None:
         """Photos of the inbox into the journal's `.trash/`."""
         with self._lock:
@@ -233,7 +232,8 @@ class Journal:
 
     def create_entry(self, items: Sequence[InboxItem], title: str = "") -> Entry:
         """A new entry of photos of the inbox, in this order; they move into it. It waits
-        for `digitize`."""
+        for `digitize`, which makes as many entries of them as the model finds, each
+        with its own photos."""
         if not items:
             raise JournalError("an entry needs at least one photo")
         with self._lock:
@@ -326,7 +326,8 @@ class Journal:
                 for image in other.images
             )
             after = taken > start
-            goes_on = notes(other, last_read(self._entries.attempts(other.id))).goes_on
+            read = last_reading(self._entries.attempts(other.id))
+            goes_on = notes(other, read).goes_on
             ranked.append(
                 (
                     after,
@@ -442,16 +443,18 @@ class Journal:
     def digitize(
         self, entry_id: str, provider: str | None = None, hint: str = ""
     ) -> tuple[Entry, ...]:
-        """Read the entry's pages with a model (the default server when none is named).
-        The pages may hold several entries, one per date written. Read the first time,
-        the entry becomes a draft of the first, and each other one a new draft with
-        copies of the photos; read again, the entry becomes a draft of the one of its
-        date, and a new draft is made only of a date no entry with one of its photos
-        has (a page added later). The drafts, the entry's first. If the model fails,
-        an entry that had no text yet becomes `failed`, and DigitizeError says why."""
+        """Read the entry's pages with a model (the default server when none is named);
+        many photos go in parts, one after another. The pages may hold several
+        entries, one per date written, each on some of the photos. Read the first
+        time, the entry becomes a draft of the first, keeping only its photos, and each
+        other one a new draft with copies of its photos; read again, the entry becomes
+        a draft of the one of its date, and a new draft is made only of a date no entry
+        with one of its photos has (a page added later). The drafts, the entry's
+        first. If the model fails, an entry that had no text yet becomes `failed`, and
+        DigitizeError says why."""
         entry = self._entries.read(entry_id)
         try:
-            result, context, attempt = self._read_pages(entry, provider, hint)
+            reading, context = self._read(entry, provider, hint)
         except DigitizeError:
             if entry.status.unread:
                 with self._lock:
@@ -466,39 +469,49 @@ class Journal:
         with self._lock:
             now = self._clock.now()
             current = self._entries.read(entry_id)
+            found = combined(reading, current.images)
             if current.status.unread:
-                first, *others = result.answer.entries
+                first, *others = found
+                made = [
+                    self._split_off(current, f, now, context, reading) for f in others
+                ]
+                gone = [i for i in current.images if i not in first.pages]
+                if gone:  # copied to the entries they hold
+                    self._entries.remove_pages(current.id, gone)
+                current = replace(current, images=first.pages)
             else:  # its photos' other entries are entries of their own already
-                first = pick(result.answer, current)
-                others = self._unmade(current, result.answer, first)
-            drafts = [
-                self._store(
-                    apply(current, first, now, context.allowed_tags(first.tags)),
-                    keep_history=current.status is not Status.DIGITIZING,
-                )
-            ]
-            for read in others:
-                drafts.append(self._split_off(current, read, now, context, attempt))
-            return tuple(drafts)
+                first = pick(found, current)
+                made = [
+                    self._split_off(current, f, now, context, reading)
+                    for f in self._unmade(current, found, first)
+                ]
+            self._keep_reading(current, reading)
+            draft = self._store(
+                apply(current, first.read, now, context.allowed_tags(first.read.tags)),
+                keep_history=current.status is not Status.DIGITIZING,
+            )
+            return (draft, *made)
 
     def propose(
         self, entry_id: str, provider: str | None = None, hint: str = ""
     ) -> Proposal:
         """Read the pages again; the entry as the model would make it, not saved (`save`
         it if a person takes it). Of several entries on its photos, the one of its
-        date; of a date no entry with one of its photos has, a new draft (saved). The
-        attempt is kept either way."""
+        date; of a date no entry with one of its photos has, a new draft (saved) with
+        copies of its photos. The reading is kept either way."""
         entry = self._entries.read(entry_id)
-        result, context, attempt = self._read_pages(entry, provider, hint)
-        read = pick(result.answer, entry)
+        reading, context = self._read(entry, provider, hint)
+        found = combined(reading, entry.images)
+        read = pick(found, entry)
         with self._lock:
             now = self._clock.now()
+            self._keep_reading(entry, reading)
             drafts = tuple(
-                self._split_off(entry, unmade, now, context, attempt)
-                for unmade in self._unmade(entry, result.answer, read)
+                self._split_off(entry, unmade, now, context, reading)
+                for unmade in self._unmade(entry, found, read)
             )
         return Proposal(
-            apply(entry, read, now, context.allowed_tags(read.tags)), drafts
+            apply(entry, read.read, now, context.allowed_tags(read.read.tags)), drafts
         )
 
     def attempts(self, entry_id: str) -> list[Attempt]:
@@ -569,64 +582,72 @@ class Journal:
         files = self._inbox.files() + self._entries.page_files()
         return {self._images.sha256(path) for path in files}
 
-    def _read_pages(
+    def _read(
         self, entry: Entry, provider: str | None, hint: str
-    ) -> tuple[Digitization, DigitizeContext, Attempt]:
-        """Ask the model; keep the attempt in `digitized.json` whatever comes of it."""
+    ) -> tuple[list[Attempt], DigitizeContext]:
+        """Ask the model about the entry's photos, `PAGES_PER_READING` at a time: the
+        attempts, to keep with the entries made of them. If a part fails, the attempts
+        so far and the failure are kept with the entry, and DigitizeError raised."""
+        if not entry.images:
+            raise DigitizeError("the entry has no pages to read")
         digitizer = self._digitizer(provider)
-        at = self._clock.now()
-        context = context_for(self._info, self._index.facets(Query()), hint)
-        try:
-            pages = self._pages_for_model(entry)
-            result = digitizer.digitize(pages, context)
-        except DigitizeError as error:
-            self._entries.add_attempt(
-                entry.id, failed(digitizer, error, at, hint, entry.images)
-            )
-            raise
-        attempt = succeeded(result, at, hint, entry.images)
-        self._entries.add_attempt(entry.id, attempt)
-        return result, context, attempt
+        context = context_for(self._info, self.known_tags(), hint)
+        attempts = []
+        for part in parts_of(entry.images, PAGES_PER_READING, secrets.token_hex(4)):
+            at = self._clock.now()
+            try:
+                pages = self._pages_for_model(entry, part)
+                result = digitizer.digitize(pages, context)
+            except DigitizeError as error:
+                attempts.append(failed(digitizer, error, at, hint, part))
+                for attempt in attempts:
+                    self._entries.add_attempt(entry.id, attempt)
+                raise
+            attempts.append(succeeded(result, at, hint, part))
+        return attempts, context
+
+    def _keep_reading(self, entry: Entry, reading: list[Attempt]) -> None:
+        """The reading's attempts in `digitized.json` of an entry made of it (its
+        photos named as the reading named them)."""
+        for attempt in kept_as(reading, {image: image for image in entry.images}):
+            self._entries.add_attempt(entry.id, attempt)
 
     def _split_off(
         self,
         source: Entry,
-        read: DigitizedEntry,
+        found: Found,
         now: datetime,
         context: DigitizeContext,
-        attempt: Attempt,
+        reading: list[Attempt],
     ) -> Entry:
         """Another entry found on the photos of `source`: a draft of its own, with
-        copies of the photos and the attempt that found it (its pages named as the
-        copies are, in the order read)."""
+        copies of its photos and the attempts that read them."""
         entry_id = self._new_id()
+        images = self._entries.copy_pages(source.id, found.pages, entry_id)
+        for attempt in kept_as(reading, dict(zip(found.pages, images))):
+            self._entries.add_attempt(entry_id, attempt)
         entry = Entry(
             id=entry_id,
             created=now,
             updated=now,
             status=Status.DIGITIZING,
-            images=self._entries.copy_pages(source.id, source.images, entry_id),
-        )
-        self._entries.add_attempt(
-            entry_id, msgspec.structs.replace(attempt, pages=list(entry.images))
+            images=images,
         )
         return self._store(
-            apply(entry, read, now, context.allowed_tags(read.tags)),
+            apply(entry, found.read, now, context.allowed_tags(found.read.tags)),
             keep_history=False,
         )
 
-    def _unmade(
-        self, entry: Entry, answer: Digitized, picked: DigitizedEntry
-    ) -> list[DigitizedEntry]:
-        """The entries an answer about `entry`'s pages found besides `picked` that the
+    def _unmade(self, entry: Entry, found: list[Found], picked: Found) -> list[Found]:
+        """The entries a reading of `entry`'s pages found besides `picked` that the
         journal has none of: of a date (or no date) that no other entry with one of
         these photos has, one per date."""
-        others = [read for read in answer.entries if read is not picked]
+        others = [f for f in found if f is not picked]
         if not others:
             return []
         photos = self._photos(entry)
-        days = {page_date(read.date) for read in others}
-        made = {page_date(picked.date), entry.date}
+        days = {page_date(f.read.date) for f in others}
+        made = {page_date(picked.read.date), entry.date}
         for summary in self._summaries():
             if (
                 summary.id != entry.id
@@ -635,11 +656,11 @@ class Journal:
             ):
                 made.add(summary.date)
         unmade = []
-        for read in others:
-            day = page_date(read.date)
+        for f in others:
+            day = page_date(f.read.date)
             if day not in made:
                 made.add(day)
-                unmade.append(read)
+                unmade.append(f)
         return unmade
 
     def _photos(self, entry: Entry) -> set[str]:
@@ -656,11 +677,9 @@ class Journal:
         found = self._index.search(query, self._index.count(query), 0)
         return tuple(hit.entry.id for hit in found)
 
-    def _pages_for_model(self, entry: Entry) -> list[bytes]:
-        if not entry.images:
-            raise DigitizeError("the entry has no pages to read")
+    def _pages_for_model(self, entry: Entry, part: Part) -> list[bytes]:
         pages = []
-        for image in entry.images:
+        for image in part.pages:
             try:
                 pages.append(self._images.for_model(self.page_path(entry.id, image)))
             except ImageError as error:

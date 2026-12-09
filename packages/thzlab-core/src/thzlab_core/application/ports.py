@@ -63,6 +63,10 @@ class EntryStore(Protocol):
         """Copy pages of one entry (`images` as in `Entry.images`) into another's
         `pages/`; their names relative to its folder."""
 
+    def remove_pages(self, entry_id: str, images: Sequence[str]) -> None:
+        """Delete pages of an entry that other entries have copies of (a reading gave
+        them to those)."""
+
     def page_files(self) -> list[Path]:
         """Every original page of every entry."""
 

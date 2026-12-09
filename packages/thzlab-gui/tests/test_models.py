@@ -60,34 +60,40 @@ def test_photos_become_a_draft_in_the_background(app, journal, photo):
     ]
 
     assert inbox.import_paths(photos) == 3
-    assert [len(g) for g in inbox.groups] == [2, 1]
+    assert [item.name for item in inbox.items] == ["a.jpg", "b.jpg", "c.jpg"]
     assert inbox.import_paths(photos) == 0  # the journal has them
 
-    made = inbox.digitize(inbox.groups[0], together=True)
+    made = inbox.digitize(inbox.items[:2])
     assert inbox.count == 1
-    assert journal.entry(made[0]).status is Status.DIGITIZING
+    assert journal.entry(made).status is Status.DIGITIZING
     wait_until(lambda: queue.pending == 0)
 
-    draft = journal.entry(made[0])
+    draft = journal.entry(made)
     assert draft.status is Status.DRAFT
     assert len(draft.images) == 2
     assert entries.total == 1
     rows = [entries.row_at(entries.index(i)) for i in range(entries.rowCount())]
     assert isinstance(rows[0], DayRow) and isinstance(rows[1], EntryRow)
-    assert entries.entry_ids() == made
+    assert entries.entry_ids() == [made]
 
 
-def test_each_photo_its_own_entry(app, journal, photo):
+def test_photos_sent_together_become_the_entries_the_model_finds(
+    app, journal, photo, monkeypatch
+):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(3))
     model, search, queue, inbox = models(journal)
     inbox.import_paths(
         [photo(f"{i}.jpg", datetime(2026, 12, 8, 10, i)) for i in range(3)]
     )
 
-    made = inbox.digitize(inbox.groups[0], together=False)
+    made = inbox.digitize(inbox.items)
     wait_until(lambda: queue.pending == 0)
 
-    assert len(made) == 3
-    assert {journal.entry(i).status for i in made} == {Status.DRAFT}
+    (item,) = queue.items
+    assert item.drafts[0] == made and len(item.drafts) == 3
+    drafts = [journal.entry(i) for i in item.drafts]
+    assert {d.status for d in drafts} == {Status.DRAFT}
+    assert [len(d.images) for d in drafts] == [1, 1, 1]  # each its own photo
 
 
 def test_review_edits_accepts_and_goes_to_the_next_draft(app, journal, photo):
@@ -95,7 +101,7 @@ def test_review_edits_accepts_and_goes_to_the_next_draft(app, journal, photo):
     inbox.import_paths(
         [photo(f"{i}.jpg", datetime(2026, 12, 8, 10 + i)) for i in range(2)]
     )
-    first, second = inbox.digitize(inbox.groups[0] + inbox.groups[1], together=False)
+    first, second = [inbox.digitize([item]) for item in list(inbox.items)]
     wait_until(lambda: queue.pending == 0)
     review = ReviewModel(model, queue)
 
@@ -130,7 +136,7 @@ def test_editing_an_entry_of_the_journal_saves_without_moving_on(app, journal):
 def test_redigitizing_proposes_without_saving(app, journal, photo):
     model, search, queue, inbox = models(journal)
     inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
-    (entry_id,) = inbox.digitize(inbox.groups[0], together=True)
+    entry_id = inbox.digitize(inbox.items)
     wait_until(lambda: queue.pending == 0)
     review = ReviewModel(model, queue)
     review.open_drafts(entry_id)
@@ -201,7 +207,7 @@ def test_the_queue_pauses_resumes_stops_and_retries(app, journal, photo):
     queue.progress.connect(lambda: progress.append(queue.finished))
 
     queue.pause()
-    made = inbox.digitize(inbox.groups[0] + inbox.groups[1] + inbox.groups[2], False)
+    made = [inbox.digitize([item]) for item in list(inbox.items)]
     assert queue.count(State.WAITING) == 3 and queue.pending == 3
     assert all(queue.is_waiting(i) for i in made)
     queue.resume()
@@ -211,7 +217,7 @@ def test_the_queue_pauses_resumes_stops_and_retries(app, journal, photo):
 
     inbox.import_paths([photo("late.jpg", datetime(2026, 12, 9, 9))])
     queue.pause()
-    (late,) = inbox.digitize(inbox.groups[0], together=True)
+    late = inbox.digitize(inbox.items)
     assert len(queue.items) == 1  # the batch that ended gave way to a new one
     queue.stop()
     assert queue.count(State.STOPPED) == 1 and queue.pending == 0
@@ -234,7 +240,7 @@ def test_drafts_of_every_date_on_a_photo_join_the_review(
     entries = EntryListModel(model, search)
     inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
 
-    (entry_id,) = inbox.digitize(inbox.groups[0], together=True)
+    entry_id = inbox.digitize(inbox.items)
     wait_until(lambda: queue.pending == 0)
 
     (item,) = queue.items

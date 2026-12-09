@@ -19,7 +19,8 @@ def test_from_photos_to_found_tables(tmp_path, capsys, photos):
     code, out, _ = run(capsys, "init", "journal", "--name", "SIS lab")
     assert code == 0 and "SIS lab" in out
     journal = str(tmp_path / "journal")
-    assert run(capsys, "--journal", journal, "tags", "model", "on")[0] == 0
+    on = run(capsys, "--journal", journal, "tags", "model", "on", "--limit", "2")
+    assert on[0] == 0
 
     code, out, _ = run(
         capsys,
@@ -78,6 +79,7 @@ def test_tags_by_hand_and_attachments(tmp_path, capsys):
     _, out, _ = run(capsys, "--journal", journal, "--json", "tags", "list")
     assert json.loads(out) == {
         "model_tags": False,
+        "model_tags_limit": 1,
         "tags": [{"value": "helium", "count": 0}],
     }
     run(capsys, "--journal", journal, "tags", "remove", "helium")

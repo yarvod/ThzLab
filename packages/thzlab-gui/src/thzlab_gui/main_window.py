@@ -492,7 +492,7 @@ class MainWindow(QMainWindow):
         self.entry_view.pages_dropped.connect(self.add_pages)
         self.review_view.attempts_requested.connect(self.show_attempts)
         self.inbox_view.import_requested.connect(self.choose_photos)
-        self.inbox_view.entries_made.connect(self._sent_to_model)
+        self.inbox_view.sent.connect(self._sent_to_model)
         self.review_view.back_requested.connect(self._back_from_review)
         self.tables_view.entry_requested.connect(self.open_entry)
         self.calendar_view.day_chosen.connect(self._day_chosen)
@@ -551,9 +551,10 @@ class MainWindow(QMainWindow):
         self.review_entry(entry_id)
         self.review.redigitize()
 
-    def _sent_to_model(self, entry_ids: list) -> None:
+    def _sent_to_model(self, photos: int) -> None:
         self.statusBar().showMessage(
-            f"Отправлено модели записей: {len(entry_ids)}; черновики появятся в «Проверке»",
+            f"Модели отправлено фото: {photos}; она разделит их на записи, черновики "
+            "появятся в «Проверке»",
             STATUS_MESSAGE_MS,
         )
 

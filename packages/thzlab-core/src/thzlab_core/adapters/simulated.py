@@ -52,7 +52,9 @@ _LATER = """\
 
 
 class SimulatedDigitizer:
-    """`dates`: how many entries (one per date) it finds on the pages."""
+    """`dates`: how many entries (one per date) it finds on the pages; they share the
+    photos in order, one after another, two of them a photo where one ends and the
+    next begins."""
 
     model = "simulated"
     server = "simulated"
@@ -63,6 +65,7 @@ class SimulatedDigitizer:
     def digitize(
         self, pages: Sequence[bytes], context: DigitizeContext
     ) -> Digitization:
+        held = [_pages(day, self._dates, len(pages)) for day in range(self._dates)]
         first = DigitizedEntry(
             title="IV-кривые смесителя №4",
             date="2026-12-08",
@@ -70,6 +73,7 @@ class SimulatedDigitizer:
             summary="Сняли IV смесителя №4 при 4.2 K; щель около 2.8 мВ.",
             markdown=_BODY,
             doubts=[DoubtNote(text="41", reason="последняя цифра смазана")],
+            pages=held[0],
         )
         later = [
             DigitizedEntry(
@@ -79,6 +83,7 @@ class SimulatedDigitizer:
                 summary="Залили гелий, криостат остыл до 4.2 K.",
                 markdown=_LATER,
                 doubts=[],
+                pages=held[day],
             )
             for day in range(1, self._dates)
         ]
@@ -98,3 +103,10 @@ class SimulatedDigitizer:
 
     def check(self) -> str:
         return "OK (simulated)"
+
+
+def _pages(entry: int, entries: int, photos: int) -> list[int]:
+    """The photos (from 1) the entry of this place is on, the photos shared in order."""
+    first = entry * photos // entries
+    last = -(-(entry + 1) * photos // entries)  # rounded up
+    return list(range(first + 1, max(last, first + 1) + 1))

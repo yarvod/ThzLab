@@ -25,8 +25,11 @@ from thzlab_gui import colors, theme
 
 
 def attempt_title(attempt: Attempt) -> str:
-    """`2026-12-08 14:32 · gpt-4.1 · 12 с` (✗ when it failed)."""
+    """`2026-12-08 14:32 · gpt-4.1 · часть 2 из 3 · 12 с` (✗ when it failed; the
+    part only of a reading in parts)."""
     parts = [f"{attempt.at:%Y-%m-%d %H:%M}", attempt.model]
+    if attempt.parts > 1:
+        parts.append(f"часть {attempt.part} из {attempt.parts}")
     if attempt.seconds is not None:
         parts.append(f"{attempt.seconds:.0f} с")
     mark = "✗ " if attempt.error else ""

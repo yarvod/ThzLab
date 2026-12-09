@@ -21,18 +21,21 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     `Table` with units from the header, Mermaid blocks as `Diagram`, doubts `⟦?…⟧`, plain text,
     `unmark`), `query.py` (the search language → `Query`; `toggle`/`token_for` for the
     sidebar's chips), `digitized.py` (the model's answer `Digitized` as a msgspec Struct: one
-    `DigitizedEntry` per date written, cut at its start or end (`begins_before`, `goes_on`),
-    and the page order the model found; its JSON schema generated from it; `ReadingNotes`
-    of the last reading against the pages now; `Attempt` with the pages given, what
-    the model was told and its raw answer, `DigitizeContext` with the tags rule,
-    `Digitization`), `grouping.py` (when a photo was taken by its name, `time_in_name`;
-    inbox photos taken close together → one entry),
-    `info.py` (the journal's `thzlab.toml`: name, tags and `model_tags`,
-    instructions, saved searches).
+    `DigitizedEntry` per date written with the photos it is on (`pages`), cut at its start
+    or end (`begins_before`, `goes_on`), and the page order the model found; its JSON
+    schema generated from it; `Attempt` (one question: the photos given, which part of
+    which reading, what the model was told and its raw answer); `found_in`/`combined`
+    (a reading's entries with their photos, parts joined), `kept_as`, `ReadingNotes` of
+    the last reading against the pages now; `DigitizeContext` with the tags rule and how
+    many new tags, `Digitization`), `grouping.py` (when a photo was taken by its name,
+    `time_in_name`; the inbox in that order), `info.py` (the journal's `thzlab.toml`:
+    name, tags, `model_tags` and `model_tags_limit`, instructions, saved searches).
   - `application/`: `ports.py` (`EntryStore`, `SearchIndex`, `Digitizer`, `Images`,
     `Attachments`, `Clock`),
     `journal.py` (`Journal`: every use case, synchronous; writes under one lock, reads from
-    any thread), `digitizing.py` (pages → images for the model → answer → draft),
+    any thread; `digitize` reads `PAGES_PER_READING` photos a question and gives every
+    entry found its own photos), `digitizing.py` (the parts of a reading, the attempts
+    kept, what the model is told),
     `providers.py` (models that read pages, `Kind` API or Codex, and the chosen one; its own
     ports `ProviderStore`, `Keys`),
     `errors.py` (`JournalError`, `DigitizeError`, `ProviderError`).
@@ -61,9 +64,9 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
   - `prompts/digitize.md`: the model's instructions (package data; the journal's own
     instructions are appended).
 - `packages/thzlab-cli` (`thzlab_cli`): the command `thzlab` (`app.py`, argparse; `output.py`
-  its plain and `--json` output): `init`, `add [--digitize] [--one-entry]`, `inbox`,
+  its plain and `--json` output): `init`, `add [--digitize]` (the photos together), `inbox`,
   `digitize`, `list`, `search`, `show [--md]`, `tables [--csv]`, `reindex`,
-  `tags list|add|rename|remove|model on|off`, `attach`, `detach`,
+  `tags list|add|rename|remove|model on|off [--limit N]`, `attach`, `detach`,
   `providers list|add [--codex]|remove|default|test`, `gui`; global `--journal`,
   `--simulate`, `--json`, `-v` (the log to stderr: what the model was sent and answered);
   `$THZLAB_JOURNAL`, `$THZLAB_CONFIG_DIR`. It finds the window by its entry point, never by
@@ -103,7 +106,7 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     folders and files dropped on it are attached, photos become its pages or go to
     the inbox, as a person answers),
     `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF
-    reports in the window, QtPdf), `inbox_view.py` (suggested groups), `queue_view.py` (the
+    reports in the window, QtPdf), `inbox_view.py` (the photos in order, Digitize all or those chosen), `queue_view.py` (the
     model's queue above the review), `review_view.py` + `proposal.py` (the draft's date in
     the header; what the model found of the pages, a button each: another order,
     a page missing after or before, a reading out of date; pages moved there;

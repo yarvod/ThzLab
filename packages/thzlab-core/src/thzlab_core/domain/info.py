@@ -21,4 +21,5 @@ class JournalInfo:
     instructions: str = ""  # for the model: language, notation, abbreviations
     tags: tuple[str, ...] = ()  # made by a person, kept while no entry has them too
     model_tags: bool = False  # the model may make tags of its own
+    model_tags_limit: int = 1  # at most this many of them an entry
     searches: tuple[SavedSearch, ...] = ()

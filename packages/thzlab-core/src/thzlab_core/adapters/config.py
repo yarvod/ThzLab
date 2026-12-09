@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Annotated
 
 import keyring
 import keyring.errors
@@ -53,6 +54,7 @@ class _JournalFile(msgspec.Struct, omit_defaults=True):
     name: str = ""
     instructions: str = ""
     model_tags: bool = False
+    model_tags_limit: Annotated[int, msgspec.Meta(ge=1)] = 1
     tags: list[str] = msgspec.field(default_factory=list)
     searches: list[_SearchFile] = msgspec.field(default_factory=list)
 
@@ -79,6 +81,7 @@ class TomlConfig:
             instructions=data.instructions,
             tags=tuple(data.tags),
             model_tags=data.model_tags,
+            model_tags_limit=data.model_tags_limit,
             searches=tuple(SavedSearch(s.name, s.query) for s in data.searches),
         )
 
@@ -87,6 +90,7 @@ class TomlConfig:
             name=info.name,
             instructions=info.instructions,
             model_tags=info.model_tags,
+            model_tags_limit=info.model_tags_limit,
             tags=list(info.tags),
             searches=[_SearchFile(s.name, s.query) for s in info.searches],
         )

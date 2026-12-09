@@ -3,9 +3,11 @@ import threading
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 
+import msgspec
 import pytest
 
 from thzlab_core.adapters.simulated import SimulatedDigitizer
+from thzlab_core.application import journal as journal_module
 from thzlab_core.application.errors import DigitizeError, JournalError, NotAJournal
 from thzlab_core.compose import find_journal, init_journal, open_journal
 from thzlab_core.domain.attachment import Kind
@@ -62,8 +64,8 @@ def test_from_photos_to_an_accepted_entry(journal, photo):
             photo("b.jpg", TAKEN + timedelta(minutes=1), color=(9, 9, 9)),
         ]
     )
-    (group,) = journal.suggest_groups()
-    entry = journal.create_entry(group)
+    assert journal.inbox() == items  # in the order taken
+    entry = journal.create_entry(items)
     assert entry.status is Status.DIGITIZING
     assert journal.inbox() == []
 
@@ -87,7 +89,7 @@ def test_from_photos_to_an_accepted_entry(journal, photo):
 
 
 def test_search_filters_facets_and_tables(journal, photo):
-    journal.update_info(replace(journal.info, model_tags=True))
+    journal.update_info(replace(journal.info, model_tags=True, model_tags_limit=2))
     entry = digitized_entry(journal, photo)
     note = journal.new_entry("Охлаждение", "Залили гелий в 10:40.\n")
     journal.save(replace(note, tags=("cryo",), date=date(2026, 12, 8)))
@@ -243,7 +245,12 @@ def test_pages_added_later_are_read_with_the_others(journal, photo, monkeypatch)
     assert proposal.entry.date == date(2026, 12, 8)
     (new,) = proposal.drafts
     assert new.date == date(2026, 12, 9) and new.status is Status.DRAFT
-    assert new.images == ("pages/p1.jpg", "pages/p2.jpg")
+    # Only the page it is on: a copy of the one added later
+    assert new.images == ("pages/p1.jpg",)
+    assert (
+        journal.page_path(new.id, "pages/p1.jpg").read_bytes()
+        == journal.page_path(entry.id, "pages/p2.jpg").read_bytes()
+    )
     assert journal.propose(entry.id).drafts == ()  # the new date has its entry now
     (again,) = journal.digitize(entry.id)
     assert journal.count() == 2
@@ -297,21 +304,129 @@ def test_the_pages_of_an_entry_are_put_in_another_order(journal, photo):
             journal.order_pages(entry.id, wrong)
 
 
-def test_a_draft_split_off_knows_its_pages_as_read(journal, photo, monkeypatch):
-    """Its photos are copies under names of its own: the reading speaks of them."""
-    items = journal.add_to_inbox(
-        [photo("a.jpg", TAKEN), photo("b.jpg", TAKEN + timedelta(minutes=1))]
+def taken_one_after_another(journal, photo, count: int):
+    return journal.add_to_inbox(
+        [
+            photo(f"{n}.jpg", TAKEN + timedelta(minutes=n), color=(n * 20, 9, 9))
+            for n in range(count)
+        ]
     )
+
+
+def test_photos_sent_together_become_entries_each_with_its_photos(
+    journal, photo, monkeypatch
+):
+    """Photographed at one go: the model splits them by the dates written, and every
+    entry keeps the photos it is on, none else."""
+    items = taken_one_after_another(journal, photo, 3)
     entry = journal.create_entry(items)
-    journal.order_pages(entry.id, ["pages/p2.jpg", "pages/p1.jpg"])
+    originals = [journal.page_path(entry.id, i).read_bytes() for i in entry.images]
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
 
     first, other = journal.digitize(entry.id)
 
-    assert journal.attempts(first.id)[-1].pages == ["pages/p2.jpg", "pages/p1.jpg"]
-    read = journal.attempts(other.id)[-1]
-    assert read.pages == list(other.images)
-    assert notes(other, read) == ReadingNotes()
+    assert first.id == entry.id and first.date == date(2026, 12, 8)
+    assert first.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert not journal.page_path(entry.id, "pages/p3.jpg").exists()  # it went on
+    assert other.date == date(2026, 12, 9)
+    assert [journal.page_path(other.id, i).read_bytes() for i in other.images] == [
+        originals[1],  # where the first ends and the next begins: in both
+        originals[2],
+    ]
+    for draft in (first, other):
+        reading = journal.attempts(draft.id)
+        assert notes(journal.entry(draft.id), reading) == ReadingNotes()
+    assert journal.attempts(other.id)[-1].pages == [None, *other.images]
+
+
+class Session(SimulatedDigitizer):
+    """Every part begins with the end of an entry of the part before (no date), then a
+    date of its own on the rest of the photos."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def digitize(self, pages, context):
+        result = super().digitize(pages, context)
+        self.parts.append(len(pages))
+        dated = result.answer.entries[0]
+        dated.date = f"2026-12-{8 + len(self.parts):02d}"
+        dated.markdown = f"запись {len(self.parts)}"
+        dated.pages = list(range(2, len(pages) + 1))
+        head = msgspec.structs.replace(
+            dated, date=None, markdown=f"конец {len(self.parts)}", pages=[1]
+        )
+        result.answer.entries = [head, dated]
+        return result
+
+
+def test_many_photos_are_read_in_parts_and_an_entry_runs_on_over_them(
+    journal, photo, monkeypatch
+):
+    model = Session()
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: model)
+    monkeypatch.setattr(journal_module, "PAGES_PER_READING", 2)
+    entry = journal.create_entry(taken_one_after_another(journal, photo, 4))
+
+    head, ninth, tenth = journal.digitize(entry.id)
+
+    assert model.parts == [2, 2]
+    # The head of the first part goes on from an entry the journal has: its own draft
+    assert (
+        head.id == entry.id and head.date is None and head.images == ("pages/p1.jpg",)
+    )
+    # The head of the second part goes on from the entry the first part ended with
+    assert ninth.date == date(2026, 12, 9) and len(ninth.images) == 2
+    assert ninth.body == "запись 1\n\nконец 2\n"
+    assert tenth.date == date(2026, 12, 10) and len(tenth.images) == 1
+    assert [a.part for a in journal.attempts(head.id)] == [1]
+    assert [a.part for a in journal.attempts(ninth.id)] == [1, 2]
+    assert notes(journal.entry(ninth.id), journal.attempts(ninth.id)) == ReadingNotes()
+
+
+class FailsSecond(SimulatedDigitizer):
+    def __init__(self):
+        super().__init__()
+        self.calls = 0
+
+    def digitize(self, pages, context):
+        self.calls += 1
+        if self.calls == 2:
+            raise DigitizeError("the server went away")
+        return super().digitize(pages, context)
+
+
+def test_a_part_failing_fails_the_reading_and_keeps_what_came(
+    journal, photo, monkeypatch
+):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: FailsSecond())
+    monkeypatch.setattr(journal_module, "PAGES_PER_READING", 2)
+    entry = journal.create_entry(taken_one_after_another(journal, photo, 3))
+
+    with pytest.raises(DigitizeError):
+        journal.digitize(entry.id)
+
+    failed = journal.entry(entry.id)
+    assert failed.status is Status.FAILED and len(failed.images) == 3
+    attempts = journal.attempts(entry.id)
+    assert [(a.part, a.parts, a.error is None) for a in attempts] == [
+        (1, 2, True),
+        (2, 2, False),
+    ]
+    assert journal.count() == 1
+
+
+def test_the_model_is_told_the_tags_a_person_made_or_kept(journal, photo):
+    """A tag the model made joins what it is told of when a person accepts an entry
+    with it: a draft's tags may still go."""
+    journal.update_info(replace(journal.info, model_tags=True, model_tags_limit=2))
+    journal.add_tag("cryo")
+    draft = digitized_entry(journal, photo)
+    assert draft.tags == ("sis", "iv")
+    assert journal.known_tags() == ("cryo",)
+    journal.accept(draft.id)
+    assert set(journal.known_tags()) == {"cryo", "sis", "iv"}
 
 
 class CutOff(SimulatedDigitizer):

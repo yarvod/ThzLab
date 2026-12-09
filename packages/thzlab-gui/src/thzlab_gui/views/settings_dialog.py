@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QRadioButton,
+    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -260,22 +262,43 @@ class JournalTab(QWidget):
         )
 
 
+MODEL_TAGS_RULE = (
+    "Модели называют теги, которые вы завели здесь или оставили в принятых записях. "
+    "Новый тег модели — одно-два слова без цифр; на проверке он отмечен пунктиром: "
+    "уберите лишний. В список журнала он попадёт, когда вы примете запись."
+)
+MOST_NEW_TAGS = 5
+
+
 class TagsTab(QWidget):
-    """The journal's tags, made, renamed and deleted by a person at once (renaming and
-    deleting change every entry with the tag), and whether the model may make its own.
-    """
+    """Whether the model may make tags of its own and how many an entry, then the
+    journal's tags, made, renamed and deleted by a person at once (renaming and
+    deleting change every entry with the tag)."""
 
     def __init__(self, journal: JournalModel):
         super().__init__()
         self._journal = journal
-        self.model_tags = QCheckBox("Модель может придумывать новые теги")
-        self.model_tags.setChecked(journal.info.model_tags)
-        rule = QLabel(
-            "Выключено: модель ставит только теги из этого списка (или никаких, пока "
-            "список пуст). Включено: может добавить свои."
-        )
+        info = journal.info
+        heading = QLabel("Теги от модели")
+        heading.setProperty("role", "heading")
+        self.known_only = QRadioButton("Только из тегов журнала")
+        self.model_tags = QRadioButton("Может предлагать новые, не больше")
+        (self.model_tags if info.model_tags else self.known_only).setChecked(True)
+        self.limit = QSpinBox()
+        self.limit.setRange(1, MOST_NEW_TAGS)
+        self.limit.setValue(info.model_tags_limit)
+        self.limit.setSuffix(" на запись")
+        self.limit.setEnabled(info.model_tags)
+        self.model_tags.toggled.connect(self.limit.setEnabled)
+        new = QHBoxLayout()
+        new.addWidget(self.model_tags)
+        new.addWidget(self.limit)
+        new.addStretch(1)
+        rule = QLabel(MODEL_TAGS_RULE)
         rule.setWordWrap(True)
         rule.setProperty("role", "muted")
+        listed = QLabel("Теги журнала")
+        listed.setProperty("role", "heading")
         self.list = QListWidget()
         self.list.currentItemChanged.connect(self._chosen)
         add = QPushButton(theme.icon("plus"), "Новый тег…")
@@ -290,14 +313,22 @@ class TagsTab(QWidget):
         buttons.addWidget(self.delete)
         buttons.addStretch(1)
         layout = QVBoxLayout(self)
-        layout.addWidget(self.model_tags)
+        layout.addWidget(heading)
+        layout.addWidget(self.known_only)
+        layout.addLayout(new)
         layout.addWidget(rule)
+        layout.addSpacing(8)
+        layout.addWidget(listed)
         layout.addWidget(self.list, 1)
         layout.addLayout(buttons)
         self.refresh()
 
     def apply(self, info: JournalInfo) -> JournalInfo:
-        return replace(info, model_tags=self.model_tags.isChecked())
+        return replace(
+            info,
+            model_tags=self.model_tags.isChecked(),
+            model_tags_limit=self.limit.value(),
+        )
 
     def refresh(self, chosen: str | None = None) -> None:
         self.list.clear()

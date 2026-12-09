@@ -46,7 +46,8 @@ class ChipRow(QWidget):
 
 class ChipInput(QFrame):
     """Labels typed one after another: Enter or a comma makes a chip, Backspace in the
-    empty field takes the last one back, ✕ on a chip removes it."""
+    empty field takes the last one back, ✕ on a chip removes it. Some may be marked
+    (a tag the journal has not yet)."""
 
     changed = Signal(tuple)
 
@@ -61,6 +62,8 @@ class ChipInput(QFrame):
         self._normalize = normalize
         self._kind = kind
         self._values: tuple[str, ...] = ()
+        self._marked: frozenset[str] = frozenset()
+        self._marked_tip = ""
         self.setFrameShape(QFrame.StyledPanel)
         self._layout = FlowLayout(self, spacing=4)
         self._layout.setContentsMargins(4, 4, 4, 4)
@@ -92,6 +95,17 @@ class ChipInput(QFrame):
         if values != self._values:
             self._values = values
             self._rebuild()
+
+    def mark(self, values: Sequence[str], tip: str) -> None:
+        """These of the values shown apart, `tip` telling why."""
+        marked = frozenset(values)
+        if (marked, tip) != (self._marked, self._marked_tip):
+            self._marked, self._marked_tip = marked, tip
+            self._rebuild()
+
+    @property
+    def marked(self) -> frozenset[str]:
+        return self._marked & set(self._values)
 
     def set_words(self, words: Sequence[str]) -> None:
         """What completion offers: the journal's labels."""
@@ -142,8 +156,9 @@ class ChipInput(QFrame):
         self._layout.clear()
         for value in self._values:
             chip = QPushButton(value + REMOVE)
-            chip.setProperty("chip", self._kind)
-            chip.setToolTip("Убрать")
+            marked = value in self._marked
+            chip.setProperty("chip", "marked" if marked else self._kind)
+            chip.setToolTip(f"{self._marked_tip}\nУбрать" if marked else "Убрать")
             chip.clicked.connect(lambda _=False, v=value: self.remove(v))
             self._layout.addWidget(chip)
         self._layout.addWidget(self._field)

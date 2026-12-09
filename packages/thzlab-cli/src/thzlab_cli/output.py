@@ -104,14 +104,9 @@ def entry_text(
     return "\n".join(head) + "\n\n" + entry.body.rstrip() + "\n"
 
 
-def inbox_lines(groups: list[tuple[InboxItem, ...]]) -> list[str]:
-    lines = []
-    for group in groups:
-        first, last = group[0].taken_at, group[-1].taken_at
-        span = f"{first:%Y-%m-%d %H:%M}" + (f"–{last:%H:%M}" if last != first else "")
-        lines.append(f"{span}  {len(group)} photo(s)")
-        lines += [f"    {item.path}" for item in group]
-    return lines
+def inbox_lines(items: list[InboxItem]) -> list[str]:
+    """The photos in the order taken, as they go to the model."""
+    return [f"{item.taken_at:%Y-%m-%d %H:%M}  {item.path}" for item in items]
 
 
 def table_text(ref: TableRef) -> str:

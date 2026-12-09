@@ -1,8 +1,9 @@
 """What a vision model answers about photographed pages, and how it becomes drafts.
 
 `Digitized` is the answer's shape: the entries the pages hold, one per date written in
-the journal. The JSON schema the model is held to is generated from it (`schema()`),
-never written by hand.
+the journal, each with the photos it is on. The JSON schema the model is held to is
+generated from it (`schema()`), never written by hand. Many photos are read in parts
+(`Attempt.part`); `combined` makes one list of entries of them.
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ from typing import Annotated
 import msgspec
 
 from thzlab_core.domain.entry import Entry, Status, merge_labels
+
+# A tag the model makes: a word or two of letters, no digits ("iv", "noise-temperature")
+_NEW_TAG = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)?")
 
 
 class DoubtNote(msgspec.Struct):
@@ -67,7 +71,15 @@ class DigitizedEntry(msgspec.Struct):
     doubts: Annotated[
         list[DoubtNote], msgspec.Meta(description="Every ⟦?…⟧ of markdown and why")
     ]
-    # Answers kept before these were asked for have none: they read as False
+    # Answers kept before these were asked for have none: they read as [] and False
+    pages: Annotated[
+        list[int],
+        msgspec.Meta(
+            description="The photos this entry is written on, by their numbers as "
+            "given (from 1): every photo with a part of it; a photo where one entry "
+            "ends and the next begins is in both"
+        ),
+    ] = msgspec.field(default_factory=list)
     begins_before: Annotated[
         bool,
         msgspec.Meta(
@@ -178,33 +190,39 @@ class DigitizeContext:
     """What the model is told of the journal besides the pages."""
 
     instructions: str = ""  # the journal's: language, notation, abbreviations
-    tags: tuple[str, ...] = ()  # the journal's tags
-    new_tags: bool = False  # the model may make tags the journal has not
+    tags: tuple[str, ...] = ()  # the tags the journal knows (a person made or kept)
+    new_tags: int = 0  # how many tags the journal has not the model may make an entry
     hint: str = ""  # the person's, for this digitizing only
 
     def tags_rule(self) -> str:
         """What the model is told of `tags`."""
+        known = ", ".join(self.tags)
         if self.new_tags:
-            known = ", ".join(self.tags) or "none yet"
             return (
-                "Tags: reuse the journal's tags whenever one fits; make a new one only "
-                f"for a new topic. The journal's tags: {known}"
+                "Tags: choose among the journal's tags whenever one fits. Make a new "
+                "tag only for a topic of the lab that will come back in other entries "
+                "(a device, a method, a material, a kind of measurement) and that no "
+                "tag of the journal names: one or two words, lowercase, in the "
+                "language of the journal's tags; never a date, a number, a sample or "
+                "device number, a value, a person, or another spelling of a tag the "
+                f"journal has. At most {self.new_tags} new tag(s) an entry; most "
+                f"entries need none. The journal's tags: {known or 'none yet'}"
             )
         if self.tags:
             return (
                 "Tags: choose only among the journal's tags, never others; [] when "
-                "none fits. The journal's tags: " + ", ".join(self.tags)
+                f"none fits. The journal's tags: {known}"
             )
         return "Tags: leave `tags` empty ([])."
 
     def allowed_tags(self, tags: list[str]) -> tuple[str, ...]:
-        """The tags of an answer the journal takes: all of them when the model may make
-        new ones, else only the journal's."""
+        """The tags of an answer the journal takes: its own, and of the others as many
+        as the model may make that look like tags (a word or two, no digits)."""
         normal = merge_labels((), tags)
-        if self.new_tags:
-            return normal
         known = set(self.tags)
-        return tuple(t for t in normal if t in known)
+        new = [t for t in normal if t not in known and _NEW_TAG.fullmatch(t)]
+        made = set(new[: self.new_tags])
+        return tuple(t for t in normal if t in known or t in made)
 
 
 class Digitization(msgspec.Struct):
@@ -221,8 +239,9 @@ class Digitization(msgspec.Struct):
 
 
 class Attempt(msgspec.Struct):
-    """One digitizing of an entry as `digitized.json` keeps it: the answer or the error,
-    and what the model was told and said, to see what happened."""
+    """One question to a model as `digitized.json` keeps it: the answer or the error,
+    and what the model was told and said, to see what happened. Many photos are read
+    in parts, a question each: the parts of one reading share `reading`."""
 
     at: datetime
     model: str
@@ -235,25 +254,125 @@ class Attempt(msgspec.Struct):
     error: str | None = None
     prompt: str = ""
     raw: str = ""
-    # The entry's pages as the model got them, in order ([] in attempts kept before)
-    pages: list[str] = msgspec.field(default_factory=list)
+    # The photos the model got, in order, as the entry keeping the attempt names them;
+    # None for one it has not (it went to another entry). [] in attempts kept before.
+    pages: list[str | None] = msgspec.field(default_factory=list)
+    reading: str = ""  # the reading this is a part of ("": a reading of its own)
+    part: int = 1
+    parts: int = 1
 
 
-def last_read(attempts: Sequence[Attempt]) -> Attempt | None:
-    """The latest attempt that brought an answer."""
-    for attempt in reversed(attempts):
-        if attempt.answer is not None:
-            return attempt
-    return None
+def last_reading(attempts: Sequence[Attempt]) -> tuple[Attempt, ...]:
+    """The parts of the latest reading that brought every answer (as an entry keeps
+    them: those that read one of its photos); () when none did."""
+    readings: list[list[Attempt]] = []
+    for attempt in attempts:
+        if readings and attempt.reading and readings[-1][-1].reading == attempt.reading:
+            readings[-1].append(attempt)
+        else:
+            readings.append([attempt])
+    for reading in reversed(readings):
+        if all(attempt.answer is not None for attempt in reading):
+            return tuple(reading)
+    return ()
 
 
-def found_order(answer: Digitized, pages: Sequence[str]) -> tuple[str, ...]:
-    """The pages in the order the model found the journal's pages go; as given when its
-    order is not one of these pages, each once."""
+def kept_as(attempts: Sequence[Attempt], names: dict[str, str]) -> list[Attempt]:
+    """A reading as an entry made of some of its photos keeps it: the parts that read
+    one of them, each photo by the entry's name for it (`names`), None for the others."""
+    return [
+        msgspec.structs.replace(attempt, pages=[names.get(p) for p in attempt.pages])
+        for attempt in attempts
+        if any(p in names for p in attempt.pages)
+    ]
+
+
+@dataclass(frozen=True)
+class Found:
+    """An entry a reading found and the photos it is on, in the order the pages go."""
+
+    read: DigitizedEntry
+    pages: tuple[str, ...]
+
+
+def _order(answer: Digitized, count: int) -> list[int]:
+    """The photos (0-based) in the order the model found the pages go; as given when
+    its order is not these photos, each once."""
     order = answer.page_order
-    if sorted(order) != list(range(1, len(pages) + 1)):
-        return tuple(pages)
-    return tuple(pages[number - 1] for number in order)
+    if sorted(order) != list(range(1, count + 1)):
+        return list(range(count))
+    return [number - 1 for number in order]
+
+
+def found_in(answer: Digitized, pages: Sequence[str | None]) -> list[Found]:
+    """The entries of an answer about `pages` (the photos as given), each with its
+    photos in the order found. An entry naming none of them is on them all (answers
+    kept before `pages` was asked for); a photo in no entry goes to the entry of the
+    photo before it (a page without a date goes on from it), else to the first."""
+    order = _order(answer, len(pages))
+    rank = {index: place for place, index in enumerate(order)}
+    members = [
+        {n - 1 for n in read.pages if 1 <= n <= len(pages)} or set(range(len(pages)))
+        for read in answer.entries
+    ]
+    held = set().union(*members)
+    for index in order:
+        if index in held:
+            continue
+        before = [
+            m
+            for m, indices in enumerate(members)
+            if any(rank[i] < rank[index] for i in indices)
+        ]
+        members[before[-1] if before else 0].add(index)
+    return [
+        Found(
+            read,
+            tuple(
+                pages[i] for i in sorted(indices, key=rank.get) if pages[i] is not None
+            ),
+        )
+        for read, indices in zip(answer.entries, members)
+    ]
+
+
+def combined(reading: Sequence[Attempt], pages: Sequence[str]) -> list[Found]:
+    """The entries of a reading, its parts one after another (`pages`: the entry's,
+    for attempts kept before they were recorded). A part that begins with no date
+    goes on from the last entry of the part before: its head joins that entry."""
+    found: list[Found] = []
+    previous: Attempt | None = None
+    for attempt in reading:
+        here = found_in(attempt.answer, attempt.pages or pages)
+        if (
+            found
+            and previous is not None
+            and attempt.reading
+            and attempt.reading == previous.reading
+            and attempt.part == previous.part + 1
+            and page_date(here[0].read.date) is None
+        ):
+            head, *here = here
+            found[-1] = _merged(found[-1], head)
+        found += here
+        previous = attempt
+    return found
+
+
+def _merged(first: Found, then: Found) -> Found:
+    """An entry that runs from one part of a reading into the next, as one."""
+    a, b = first.read, then.read
+    read = msgspec.structs.replace(
+        a,
+        title=a.title or b.title,
+        tags=list(merge_labels(a.tags, b.tags)),
+        summary=a.summary or b.summary,
+        markdown=a.markdown.rstrip() + "\n\n" + b.markdown.lstrip(),
+        doubts=[*a.doubts, *b.doubts],
+        goes_on=b.goes_on,
+        pages=[],  # numbers of two parts: `Found.pages` names them
+    )
+    return Found(read, (*first.pages, *(p for p in then.pages if p not in first.pages)))
 
 
 @dataclass(frozen=True)
@@ -266,33 +385,46 @@ class ReadingNotes:
     stale: bool = False  # pages added or moved since: read them again
 
 
-def notes(entry: Entry, attempt: Attempt | None) -> ReadingNotes:
-    """What the model said of the entry (`attempt`: its last reading), as far as it
-    holds for the pages the entry has now."""
-    if attempt is None or attempt.answer is None:
+def notes(entry: Entry, reading: Sequence[Attempt]) -> ReadingNotes:
+    """What the model said of the entry (`reading`: its last, `last_reading`), as far
+    as it holds for the pages the entry has now."""
+    if not reading:
         return ReadingNotes()
-    given = tuple(attempt.pages) or entry.images
-    if sorted(given) != sorted(entry.images):
+    given = [p for attempt in reading for p in (attempt.pages or entry.images)]
+    if not set(entry.images) <= set(given):
         return ReadingNotes(stale=True)
-    found = found_order(attempt.answer, given)
-    read = pick(attempt.answer, entry)
-    if entry.images == found:
+    as_found = [
+        pages[i]
+        for attempt in reading
+        for pages in [attempt.pages or entry.images]
+        for i in _order(attempt.answer, len(pages))
+    ]
+    by_found = _ordered(entry.images, as_found)
+    read = pick(combined(reading, entry.images), entry).read
+    if entry.images == by_found:
         order, stale = None, False
-    elif entry.images == given:
-        order, stale = found, False
+    elif entry.images == _ordered(entry.images, given):
+        order, stale = by_found, False
     else:  # moved by a person otherwise than the model found
         order, stale = None, True
     return ReadingNotes(read.begins_before, read.goes_on, order, stale)
 
 
-def pick(answer: Digitized, entry: Entry) -> DigitizedEntry:
-    """Which entry of an answer an existing entry is: the one of its date, else the
-    first. Reading an entry's pages again may find the other entries of its photos."""
+def _ordered(images: Sequence[str], order: Sequence[str | None]) -> tuple[str, ...]:
+    place = {name: i for i, name in enumerate(order) if name is not None}
+    return tuple(sorted(images, key=place.__getitem__))
+
+
+def pick(found: Sequence[Found], entry: Entry) -> Found:
+    """Which entry of a reading an existing entry is: the one of its date, else the
+    first on its photos, else the first. Reading an entry's pages again may find the
+    other entries of its photos."""
+    mine = [f for f in found if set(f.pages) & set(entry.images)] or list(found)
     if entry.date is not None:
-        for read in answer.entries:
-            if page_date(read.date) == entry.date:
-                return read
-    return answer.entries[0]
+        for f in mine:
+            if page_date(f.read.date) == entry.date:
+                return f
+    return mine[0]
 
 
 def apply(
