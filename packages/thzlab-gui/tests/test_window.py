@@ -22,7 +22,12 @@ from PySide6.QtGui import (
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
+from PySide6.QtWidgets import (
+    QApplication,
+    QFileDialog,
+    QMessageBox,
+    QToolButton,
+)
 from thzlab_core.adapters.config import program_log_file
 from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.application import journal as journal_module
@@ -455,7 +460,7 @@ def test_a_report_is_zoomed_as_a_person_likes(app, tmp_path):
     assert view.zoom.text() == f"{fitting:.0%}"
     assert pdf_view.horizontalScrollBar().maximum() == 0  # the page fits the width
 
-    (larger,) = [b for b in view.findChildren(QPushButton) if "Крупнее" in b.toolTip()]
+    (larger,) = [b for b in view.findChildren(QToolButton) if "Крупнее" in b.toolTip()]
     larger.click()
     assert pdf_view.zoom == pytest.approx(fitting * 1.25)
     assert view.zoom.text() == f"{fitting * 1.25:.0%}"
@@ -505,23 +510,26 @@ def test_a_report_is_zoomed_as_a_person_likes(app, tmp_path):
     QApplication.sendEvent(pdf_view.viewport(), pinch)
     assert pdf_view.zoom == pytest.approx(1.5)
 
+    # Within the room the page has: it depends on the fonts (the row of tools is the
+    # view's least width) and the screen's DPI
     across = pdf_view.horizontalScrollBar()
-    across.setValue(200)
-    # Sent to the viewport as they come: QTest.mouseMove goes through the platform's
-    # cursor, which on Windows offscreen moves by other than the points given
+    start = across.maximum() // 2
+    hand = min(50, across.maximum() - start)
+    assert hand > 0
+    across.setValue(start)
     for kind, at, buttons in (
         (QEvent.MouseButtonPress, QPointF(300, 300), Qt.LeftButton),
-        (QEvent.MouseMove, QPointF(250, 300), Qt.LeftButton),
-        (QEvent.MouseButtonRelease, QPointF(250, 300), Qt.NoButton),
+        (QEvent.MouseMove, QPointF(300 - hand, 300), Qt.LeftButton),
+        (QEvent.MouseButtonRelease, QPointF(300 - hand, 300), Qt.NoButton),
     ):
         QApplication.sendEvent(
             pdf_view.viewport(),
             QMouseEvent(kind, at, at, Qt.LeftButton, buttons, Qt.NoModifier),
         )
-    assert across.value() == 250  # the page follows the hand
+    assert across.value() == start + hand  # the page follows the hand
 
     (whole,) = [
-        b for b in view.findChildren(QPushButton) if b.toolTip() == "Страница целиком"
+        b for b in view.findChildren(QToolButton) if b.toolTip() == "Страница целиком"
     ]
     whole.click()
     assert pdf_view.zoomMode() is QPdfView.ZoomMode.FitInView

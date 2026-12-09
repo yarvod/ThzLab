@@ -57,25 +57,30 @@ class ReportView(QWidget):
         self.pdf.setDocument(self.document)
         self.pdf.setToolTip(ZOOM_TIP)
         self.choice = QComboBox()
-        self.choice.setMinimumContentsLength(30)
+        self.choice.setMinimumContentsLength(20)  # wider when the column is
         self.choice.currentIndexChanged.connect(self._chosen)
-        smaller = QPushButton(theme.icon("magnify-minus-outline"), "")
-        smaller.setToolTip("Мельче (Ctrl+−)")
-        smaller.clicked.connect(lambda: self.pdf.zoom_by(1 / ZOOM_STEP))
+        # Flat tools, as under the photos: the row's least width is the entry
+        # column's, the reports tab hidden too
+        smaller = _tool(
+            "magnify-minus-outline",
+            "Мельче (Ctrl+−)",
+            lambda: self.pdf.zoom_by(1 / ZOOM_STEP),
+        )
         self.zoom = QToolButton()
         self.zoom.setAutoRaise(True)
         self.zoom.setToolTip("Натуральный размер, 100% (Ctrl+0)")
-        self.zoom.setMinimumWidth(52)
+        # As wide as the widest zoom, so that the row does not move as it changes
+        self.zoom.setMinimumWidth(
+            self.zoom.fontMetrics().horizontalAdvance("800%") + 16
+        )
         self.zoom.clicked.connect(lambda: self.pdf.zoom_to(1.0))
-        larger = QPushButton(theme.icon("magnify-plus-outline"), "")
-        larger.setToolTip("Крупнее (Ctrl+=)")
-        larger.clicked.connect(lambda: self.pdf.zoom_by(ZOOM_STEP))
-        fit = QPushButton(theme.icon("arrow-expand-horizontal"), "")
-        fit.setToolTip("По ширине")
-        fit.clicked.connect(self.pdf.fit_width)
-        whole = QPushButton(theme.icon("fit-to-page-outline"), "")
-        whole.setToolTip("Страница целиком")
-        whole.clicked.connect(self.pdf.fit_page)
+        larger = _tool(
+            "magnify-plus-outline",
+            "Крупнее (Ctrl+=)",
+            lambda: self.pdf.zoom_by(ZOOM_STEP),
+        )
+        fit = _tool("arrow-expand-horizontal", "По ширине", self.pdf.fit_width)
+        whole = _tool("fit-to-page-outline", "Страница целиком", self.pdf.fit_page)
         self.pdf.zoom_changed.connect(self._show_zoom)
         for keys, slot in (
             (QKeySequence.ZoomIn, larger.click),
@@ -173,3 +178,12 @@ class ReportView(QWidget):
     def _open(self, where) -> None:
         if self.current is not None:
             programs.open_in_system(where(self.current.path))
+
+
+def _tool(name: str, tip: str, slot) -> QToolButton:
+    button = QToolButton()
+    button.setIcon(theme.icon(name))
+    button.setToolTip(tip)
+    button.setAutoRaise(True)
+    button.clicked.connect(slot)
+    return button
