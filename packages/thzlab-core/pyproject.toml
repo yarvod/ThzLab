@@ -1,6 +1,6 @@
 [project]
 name = "thzlab-core"
-version = "0.0.1b5"
+version = "0.0.1b6"
 description = "ThzLab core: the journal on disk, its search index and the digitizing of photographed pages (no Qt)"
 readme = "README.md"
 requires-python = ">=3.12"
