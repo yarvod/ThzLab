@@ -1,4 +1,4 @@
 """Application version; release.py rewrites it and CI checks it against the tag."""
 
-__version__ = "0.0.1-beta.6"
+__version__ = "0.0.1-beta.7"
 REPO_SLUG = "yarvod/ThzLab"

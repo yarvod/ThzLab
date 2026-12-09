@@ -928,7 +928,7 @@ wheels = [
 
 [[package]]
 name = "thzlab"
-version = "0.0.1b6"
+version = "0.0.1b7"
 source = { editable = "packages/thzlab" }
 dependencies = [
     { name = "thzlab-cli" },
@@ -960,7 +960,7 @@ provides-extras = ["gui", "bot", "all"]
 
 [[package]]
 name = "thzlab-bot"
-version = "0.0.1b6"
+version = "0.0.1b7"
 source = { editable = "packages/thzlab-bot" }
 dependencies = [
     { name = "aiogram" },
@@ -975,7 +975,7 @@ requires-dist = [
 
 [[package]]
 name = "thzlab-cli"
-version = "0.0.1b6"
+version = "0.0.1b7"
 source = { editable = "packages/thzlab-cli" }
 dependencies = [
     { name = "thzlab-core" },
@@ -986,7 +986,7 @@ requires-dist = [{ name = "thzlab-core", editable = "packages/thzlab-core" }]
 
 [[package]]
 name = "thzlab-core"
-version = "0.0.1b6"
+version = "0.0.1b7"
 source = { editable = "packages/thzlab-core" }
 dependencies = [
     { name = "agent-client-protocol" },
@@ -1015,7 +1015,7 @@ requires-dist = [
 
 [[package]]
 name = "thzlab-gui"
-version = "0.0.1b6"
+version = "0.0.1b7"
 source = { editable = "packages/thzlab-gui" }
 dependencies = [
     { name = "markdown-it-py" },

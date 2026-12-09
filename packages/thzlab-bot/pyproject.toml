@@ -1,6 +1,6 @@
 [project]
 name = "thzlab-bot"
-version = "0.0.1b6"
+version = "0.0.1b7"
 description = "ThzLab Telegram bot: photos of journal pages sent to it become drafts of the journal"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -18,7 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "aiogram>=3.20,<4",
-    "thzlab-core==0.0.1b6",
+    "thzlab-core==0.0.1b7",
 ]
 
 [project.urls]
