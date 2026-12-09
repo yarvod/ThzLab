@@ -100,6 +100,8 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     or a QTextBrowser where it cannot run, e.g. offscreen), `image_viewer.py` (zoom, pan,
     Fit, 1:1, rotation, page strip, a page moved earlier or later or taken out, photos
     added), `photo_grid.py` (photos as a grid of pictures: the inbox, the picker),
+    `pdf_view.py` (a PDF by width, the whole page or zoomed: Ctrl+wheel, a pinch,
+    dragged),
     `markdown_editor.py` (highlighting, doubts, F8 /
     Shift+F8, Ctrl+. unmarks one).
   - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, tags completed after `#`),
@@ -108,7 +110,7 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     folders and files dropped on it are attached, photos become its pages or go to
     the inbox, as a person answers),
     `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF
-    reports in the window, QtPdf), `inbox_view.py` (the photos in order, Digitize all or those chosen), `queue_view.py` (the
+    reports in the window, QtPdf, zoomed), `inbox_view.py` (the photos in order, Digitize all or those chosen), `queue_view.py` (the
     model's queue above the review), `review_view.py` + `proposal.py` (the draft's date in
     the header; what the model found of the pages, a button each: another order,
     a page missing after or before, a reading out of date; pages moved there;

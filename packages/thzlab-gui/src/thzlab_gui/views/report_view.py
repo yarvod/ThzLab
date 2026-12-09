@@ -1,5 +1,6 @@
 """The reports attached to an entry (PDFs: files attached, or found in a measurement's
-folder), one shown at a time in the window, any of them in the system's PDF viewer."""
+folder), one shown at a time in the window, zoomed as a person likes; any of them in the
+system's PDF viewer."""
 
 from __future__ import annotations
 
@@ -7,20 +8,24 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtPdf import QPdfDocument
-from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QStackedWidget,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 from thzlab_core.domain.attachment import Attachment, Kind
 
 from thzlab_gui import programs, theme
+from thzlab_gui.widgets.pdf_view import ZOOM_STEP, PdfView
+
+ZOOM_TIP = "Ctrl+колесо или щипок на тачпаде — зум вокруг курсора; тащите мышью"
 
 
 @dataclass(frozen=True)
@@ -48,19 +53,39 @@ class ReportView(QWidget):
         self.reports: list[Report] = []
         self.document = QPdfDocument(self)
         self._shown = QBuffer(self)  # the bytes of the report shown
-        self.pdf = QPdfView()
+        self.pdf = PdfView()
         self.pdf.setDocument(self.document)
-        self.pdf.setPageMode(QPdfView.PageMode.MultiPage)
-        self.pdf.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+        self.pdf.setToolTip(ZOOM_TIP)
         self.choice = QComboBox()
         self.choice.setMinimumContentsLength(30)
         self.choice.currentIndexChanged.connect(self._chosen)
+        smaller = QPushButton(theme.icon("magnify-minus-outline"), "")
+        smaller.setToolTip("Мельче (Ctrl+−)")
+        smaller.clicked.connect(lambda: self.pdf.zoom_by(1 / ZOOM_STEP))
+        self.zoom = QToolButton()
+        self.zoom.setAutoRaise(True)
+        self.zoom.setToolTip("Натуральный размер, 100% (Ctrl+0)")
+        self.zoom.setMinimumWidth(52)
+        self.zoom.clicked.connect(lambda: self.pdf.zoom_to(1.0))
+        larger = QPushButton(theme.icon("magnify-plus-outline"), "")
+        larger.setToolTip("Крупнее (Ctrl+=)")
+        larger.clicked.connect(lambda: self.pdf.zoom_by(ZOOM_STEP))
         fit = QPushButton(theme.icon("arrow-expand-horizontal"), "")
         fit.setToolTip("По ширине")
-        fit.clicked.connect(lambda: self.pdf.setZoomMode(QPdfView.ZoomMode.FitToWidth))
+        fit.clicked.connect(self.pdf.fit_width)
         whole = QPushButton(theme.icon("fit-to-page-outline"), "")
         whole.setToolTip("Страница целиком")
-        whole.clicked.connect(lambda: self.pdf.setZoomMode(QPdfView.ZoomMode.FitInView))
+        whole.clicked.connect(self.pdf.fit_page)
+        self.pdf.zoom_changed.connect(self._show_zoom)
+        for keys, slot in (
+            (QKeySequence.ZoomIn, larger.click),
+            (QKeySequence("Ctrl+="), larger.click),
+            (QKeySequence.ZoomOut, smaller.click),
+            (QKeySequence("Ctrl+0"), self.zoom.click),
+        ):
+            shortcut = QShortcut(keys, self)
+            shortcut.setContext(Qt.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(slot)
         outside = QPushButton(theme.icon("open-in-new"), "Открыть в программе")
         outside.clicked.connect(lambda: self._open(lambda p: p))
         folder = QPushButton(theme.icon("folder-open-outline"), "Папка")
@@ -69,6 +94,9 @@ class ReportView(QWidget):
         row = QHBoxLayout()
         row.setContentsMargins(12, 6, 12, 6)
         row.addWidget(self.choice, 1)
+        row.addWidget(smaller)
+        row.addWidget(self.zoom)
+        row.addWidget(larger)
         row.addWidget(fit)
         row.addWidget(whole)
         row.addWidget(outside)
@@ -133,6 +161,10 @@ class ReportView(QWidget):
             self._fail(report, self.document.error().name)
         else:
             self._stack.setCurrentWidget(self.pdf)
+            self._show_zoom(self.pdf.zoom)
+
+    def _show_zoom(self, zoom: float) -> None:
+        self.zoom.setText(f"{zoom:.0%}")
 
     def _fail(self, report: Report, why: str) -> None:
         self.problem.setText(f"Не открыть {report.path.name}: {why}")

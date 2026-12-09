@@ -9,11 +9,19 @@ from datetime import date, datetime
 import pytest
 from PIL import Image
 from conftest import wait_until
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
-from PySide6.QtGui import QDragEnterEvent, QDropEvent, QGuiApplication
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import (
+    QDragEnterEvent,
+    QDropEvent,
+    QGuiApplication,
+    QNativeGestureEvent,
+    QPointingDevice,
+    QWheelEvent,
+)
 from PySide6.QtPdf import QPdfDocument
+from PySide6.QtPdfWidgets import QPdfView
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QPushButton
 from thzlab_core.adapters.config import program_log_file
 from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.application import journal as journal_module
@@ -33,6 +41,7 @@ from thzlab_gui.screens import Screen
 from thzlab_gui.views import entry_view, photo_picker, review_view
 from thzlab_gui.views.attempts_view import attempt_title
 from thzlab_gui.views.entry_view import REPORTS_TAB
+from thzlab_gui.views.report_view import Report, ReportView
 from thzlab_gui.widgets.image_viewer import ImageViewer
 from thzlab_gui.widgets.html_view import TextView
 
@@ -427,6 +436,88 @@ def pdf(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     Image.new("RGB", (120, 80), "white").save(path, "PDF")
     return path
+
+
+def test_a_report_is_zoomed_as_a_person_likes(app, tmp_path):
+    """By width at first; zoomed by the buttons, Ctrl+wheel and a pinch around the
+    cursor, 100% at a click on the zoom shown, dragged to move around it."""
+    path = tmp_path / "report.pdf"
+    pages = [Image.new("RGB", (595, 842), "white") for _ in range(3)]
+    pages[0].save(path, "PDF", save_all=True, append_images=pages[1:])
+    view = ReportView()
+    view.resize(800, 600)
+    view.show()
+    view.show_reports([Report("report.pdf", path)])
+    pdf_view = view.pdf
+    fitting = pdf_view.zoom
+    assert pdf_view.zoomMode() is QPdfView.ZoomMode.FitToWidth
+    assert view.zoom.text() == f"{fitting:.0%}"
+    assert pdf_view.horizontalScrollBar().maximum() == 0  # the page fits the width
+
+    (larger,) = [b for b in view.findChildren(QPushButton) if "Крупнее" in b.toolTip()]
+    larger.click()
+    assert pdf_view.zoom == pytest.approx(fitting * 1.25)
+    assert view.zoom.text() == f"{fitting * 1.25:.0%}"
+    assert pdf_view.horizontalScrollBar().maximum() > 0  # wider than the view now
+
+    view.zoom.click()
+    assert pdf_view.zoom == 1.0 and view.zoom.text() == "100%"
+
+    corner = QPointF(10, 10)
+    wheel = QWheelEvent(
+        corner,
+        corner,
+        QPoint(),
+        QPoint(0, 120),
+        Qt.NoButton,
+        Qt.ControlModifier,
+        Qt.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(pdf_view.viewport(), wheel)
+    assert pdf_view.zoom == pytest.approx(1.25)
+    plain = QWheelEvent(
+        corner,
+        corner,
+        QPoint(),
+        QPoint(0, -120),
+        Qt.NoButton,
+        Qt.NoModifier,
+        Qt.NoScrollPhase,
+        False,
+    )
+    QApplication.sendEvent(pdf_view.viewport(), plain)
+    assert pdf_view.zoom == pytest.approx(1.25)  # a wheel alone scrolls
+    assert pdf_view.verticalScrollBar().value() > 0
+
+    pinch = QNativeGestureEvent(
+        Qt.ZoomNativeGesture,
+        QPointingDevice.primaryPointingDevice(),
+        2,
+        corner,
+        corner,
+        corner,
+        0.2,
+        QPointF(),
+        1,
+    )
+    QApplication.sendEvent(pdf_view.viewport(), pinch)
+    assert pdf_view.zoom == pytest.approx(1.5)
+
+    across = pdf_view.horizontalScrollBar()
+    across.setValue(200)
+    QTest.mousePress(pdf_view.viewport(), Qt.LeftButton, pos=QPoint(300, 300))
+    QTest.mouseMove(pdf_view.viewport(), QPoint(250, 300))
+    QTest.mouseRelease(pdf_view.viewport(), Qt.LeftButton, pos=QPoint(250, 300))
+    assert across.value() == 250  # the page follows the hand
+
+    (whole,) = [
+        b for b in view.findChildren(QPushButton) if b.toolTip() == "Страница целиком"
+    ]
+    whole.click()
+    assert pdf_view.zoomMode() is QPdfView.ZoomMode.FitInView
+    assert pdf_view.zoom < fitting and view.zoom.text() == f"{pdf_view.zoom:.0%}"
+    view.close()
 
 
 def test_a_measurement_folder_and_reports_attached_to_an_entry(
