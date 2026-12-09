@@ -98,11 +98,8 @@ class FileStore:
     def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
         return self._put_pages(entry_id, files, shutil.move)
 
-    def copy_pages(
-        self, source_id: str, images: Sequence[str], entry_id: str
-    ) -> tuple[str, ...]:
-        source = self.entry_dir(source_id)
-        return self._put_pages(entry_id, [source / i for i in images], shutil.copy2)
+    def copy_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        return self._put_pages(entry_id, files, shutil.copy2)
 
     def _put_pages(self, entry_id: str, files: Sequence[Path], put) -> tuple[str, ...]:
         """Photos into the entry's `pages/` as p1, p2…, after those it has."""

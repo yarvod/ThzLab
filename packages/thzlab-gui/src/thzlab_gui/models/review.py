@@ -19,6 +19,7 @@ from thzlab_core.domain.digitized import (
     notes,
 )
 from thzlab_core.domain.entry import Entry, EntrySummary, Status
+from thzlab_core.domain.grouping import InboxItem
 
 from thzlab_gui.models.digitizing import DigitizeQueue
 from thzlab_gui.models.journal import JournalModel
@@ -210,9 +211,22 @@ class ReviewModel(QObject):
         if self.entry is not None:
             self._pages_now(self._journal.order_pages(self.entry.id, images).images)
 
+    def remove_page(self, index: int) -> bool:
+        """The page at `index` out of the entry, kept at once (the text stays until the
+        pages left are read again): whether the photo went back to the inbox."""
+        if self.entry is None:
+            return False
+        back = self._journal.remove_page(self.entry.id, index)
+        self._pages_now(self._journal.journal.entry(self.entry.id).images)
+        return back
+
+    def inbox(self) -> list[InboxItem]:
+        """Photos that may be added: those of the inbox."""
+        return self._journal.journal.inbox()
+
     def add_pages(self, paths: Iterable[Path]) -> int:
         """Photos as the entry's last pages, then the pages read again; how many were
-        added (none of photos the journal has)."""
+        added (none of photos the entry has)."""
         if self.entry is None:
             return 0
         added = self._journal.add_pages(self.entry.id, paths)

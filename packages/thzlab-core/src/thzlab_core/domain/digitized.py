@@ -382,7 +382,7 @@ class ReadingNotes:
     begins_before: bool = False  # its start is on a page before these
     goes_on: bool = False  # it goes on on a page after these: one is missing
     order: tuple[str, ...] | None = None  # the pages as the model found them go
-    stale: bool = False  # pages added or moved since: read them again
+    stale: bool = False  # pages added, removed or moved since: read them again
 
 
 def notes(entry: Entry, reading: Sequence[Attempt]) -> ReadingNotes:
@@ -391,8 +391,8 @@ def notes(entry: Entry, reading: Sequence[Attempt]) -> ReadingNotes:
     if not reading:
         return ReadingNotes()
     given = [p for attempt in reading for p in (attempt.pages or entry.images)]
-    if not set(entry.images) <= set(given):
-        return ReadingNotes(stale=True)
+    if set(entry.images) != {p for p in given if p is not None}:
+        return ReadingNotes(stale=True)  # a page added or removed since
     as_found = [
         pages[i]
         for attempt in reading

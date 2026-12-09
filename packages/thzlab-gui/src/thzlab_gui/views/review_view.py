@@ -9,12 +9,10 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QInputDialog,
@@ -41,9 +39,9 @@ from thzlab_gui.models.navigation import NavigationModel
 from thzlab_gui.models.review import ReviewModel
 from thzlab_gui.models.thumbnails import PAGE_SIZE, Thumbnails
 from thzlab_gui.render import mermaid_script, render
+from thzlab_gui.views.photo_picker import choose_pages
 from thzlab_gui.views.proposal import ProposalDialog
 from thzlab_gui.widgets.chips import ChipInput
-from thzlab_gui.widgets.drops import PHOTOS
 from thzlab_gui.widgets.image_viewer import PageViewer
 from thzlab_gui.widgets.markdown_editor import MarkdownEditor
 
@@ -62,8 +60,8 @@ JOIN_TIP = (
 NO_CANDIDATES = "Нет записей, снятых в те же дни"
 NEW_TAG = "Такого тега в журнале ещё нет: он появится, когда вы примете запись."
 STALE = (
-    "Страницы менялись после того, как модель их прочла (добавлены или переставлены): "
-    "распознайте заново, чтобы она прочла их все по порядку."
+    "Страницы менялись после того, как модель их прочла (добавлены, убраны или "
+    "переставлены): распознайте заново, чтобы она прочла их все по порядку."
 )
 BEGINS_BEFORE = "Начало этой записи — на странице раньше этих фото."
 GOES_ON = "Запись обрывается на последнем фото: похоже, нужна следующая страница."
@@ -233,6 +231,7 @@ class _Notes(QWidget):
 class ReviewView(QWidget):
     back_requested = Signal()
     attempts_requested = Signal(str)  # what the model was told and answered
+    page_removed = Signal(bool)  # whether the photo went back to the inbox
 
     def __init__(
         self,
@@ -247,6 +246,7 @@ class ReviewView(QWidget):
         super().__init__(parent)
         self.model = model
         self._journal = journal
+        self._thumbnails = thumbnails
         self._providers = providers
         self._found_entries: tuple[DigitizedEntry, ...] = ()
 
@@ -287,8 +287,10 @@ class ReviewView(QWidget):
         top_bar.setLayout(top)
 
         self.pages = PageViewer(thumbnails.image, PAGE_SIZE)
-        self.pages.set_movable(True)
+        self.pages.set_editable(True)
         self.pages.moved.connect(model.move_page)
+        self.pages.removed.connect(self._remove_page)
+        self.pages.add_requested.connect(self._add_pages)
         thumbnails.ready.connect(self.pages.picture_ready)
         self.notes = _Notes()
         self._note_actions = {
@@ -563,12 +565,18 @@ class ReviewView(QWidget):
         self._edited()
 
     def _add_pages(self) -> None:
-        """Photos chosen to be the entry's last pages; the pages are read again."""
-        files, _ = QFileDialog.getOpenFileNames(self, "Фото страниц", "", PHOTOS)
-        if files and not self.model.add_pages([Path(f) for f in files]):
+        """Photos chosen (of the inbox or from disk) to be the entry's last pages; the
+        pages are read again."""
+        paths = choose_pages(self, self.model.inbox(), self._thumbnails)
+        if paths and not self.model.add_pages(paths):
             QMessageBox.information(
-                self, "Добавить страницы", "Эти фото уже в журнале."
+                self, "Добавить фото", "У записи уже есть эти фото."
             )
+
+    def _remove_page(self, index: int) -> None:
+        """A photo the model gave the entry by mistake out of it; its text stays until
+        the pages left are read again (the note says so)."""
+        self.page_removed.emit(self.model.remove_page(index))
 
     def _fill_join(self) -> None:
         menu = self._join_menu

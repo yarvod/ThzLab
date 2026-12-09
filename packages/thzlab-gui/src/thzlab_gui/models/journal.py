@@ -16,7 +16,7 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, Signal
 from thzlab_core.adapters.files import ENTRIES, INBOX
 from thzlab_core.application.journal import Changes, Journal
 from thzlab_core.domain.entry import Entry
-from thzlab_core.domain.grouping import InboxItem, in_order
+from thzlab_core.domain.grouping import InboxItem
 from thzlab_core.domain.info import JournalInfo
 
 
@@ -83,13 +83,23 @@ class JournalModel(QObject):
         return entry
 
     def add_pages(self, entry_id: str, paths: Iterable[Path]) -> int:
-        """Photos as the entry's last pages, in the order taken; those the journal has
-        already are skipped. How many were added."""
-        items = in_order(self.journal.add_to_inbox(paths))
-        if items:
-            self.journal.add_pages(entry_id, items)
+        """Photos as the entry's last pages, in the order taken: of the inbox, from
+        disk, another entry's; those the entry has are skipped. How many were added."""
+        _, added = self.journal.add_pages(entry_id, paths)
+        if added:
             self.entries_changed.emit(Changes(changed=(entry_id,)))
-        return len(items)
+            self.inbox_changed.emit()  # a photo of the inbox moves in
+        return len(added)
+
+    def remove_page(self, entry_id: str, index: int) -> bool:
+        """The entry's page at `index` out of it: whether the photo went back to the
+        inbox (else another entry has it)."""
+        image = self.journal.entry(entry_id).images[index]
+        _, back = self.journal.remove_page(entry_id, image)
+        self.entries_changed.emit(Changes(changed=(entry_id,)))
+        if back is not None:
+            self.inbox_changed.emit()
+        return back is not None
 
     def order_pages(self, entry_id: str, images: Sequence[str]) -> Entry:
         ordered = self.journal.order_pages(entry_id, images)

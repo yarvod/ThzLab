@@ -7,27 +7,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from datetime import date
 
-from PySide6.QtCore import QDate, QSize, Qt, Signal
-from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QHBoxLayout,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QPushButton,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QDate, Qt, Signal
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 from thzlab_core.domain.grouping import InboxItem
 
 from thzlab_gui import theme
 from thzlab_gui.models.entries import day_label
 from thzlab_gui.models.inbox import InboxModel
 from thzlab_gui.models.thumbnails import Thumbnails
+from thzlab_gui.widgets.photo_grid import PhotoGrid
 
-PICTURE = 140
-ITEM = Qt.UserRole + 1
 EMPTY = (
     "Инбокс пуст.\n\nФото страниц приходят сюда: бросьте их в окно, вставьте (Ctrl+V)\n"
     "или импортируйте (Ctrl+I)."
@@ -62,7 +51,6 @@ class InboxView(QWidget):
     ):
         super().__init__(parent)
         self._inbox = inbox
-        self._thumbnails = thumbnails
         title = QLabel()
         title.setProperty("role", "title")
         self._title = title
@@ -86,16 +74,7 @@ class InboxView(QWidget):
         how.setWordWrap(True)
         how.setProperty("role", "muted")
         self._how = how
-        self.photos = QListWidget()
-        self.photos.setViewMode(QListWidget.IconMode)
-        self.photos.setIconSize(QSize(PICTURE, PICTURE))
-        self.photos.setGridSize(QSize(PICTURE + 16, PICTURE + 30))
-        self.photos.setResizeMode(QListWidget.Adjust)
-        self.photos.setMovement(QListWidget.Snap)
-        self.photos.setDragDropMode(QAbstractItemView.InternalMove)
-        self.photos.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.photos.setWrapping(True)
-        self.photos.setFrameShape(QListWidget.NoFrame)
+        self.photos = PhotoGrid(thumbnails.image, movable=True)
         self.photos.setProperty("surface", "base")
         self.photos.itemSelectionChanged.connect(self._show_buttons)
         self._empty = QLabel(EMPTY)
@@ -113,25 +92,18 @@ class InboxView(QWidget):
         layout.addWidget(self.photos, 1)
         layout.addWidget(self._empty, 1)
         inbox.changed.connect(self.rebuild)
-        thumbnails.ready.connect(self._picture_ready)
+        thumbnails.ready.connect(self.photos.picture_ready)
         self.rebuild()
 
     def items(self) -> list[InboxItem]:
         """The photos in the order shown (dragging changes it)."""
-        return [self.photos.item(i).data(ITEM) for i in range(self.photos.count())]
+        return self.photos.photos()
 
     def selected(self) -> list[InboxItem]:
-        rows = sorted(self.photos.selectedItems(), key=self.photos.row)
-        return [row.data(ITEM) for row in rows]
+        return self.photos.selected()
 
     def rebuild(self) -> None:
-        self.photos.clear()
-        for item in self._inbox.items:
-            row = QListWidgetItem(f"{item.taken_at:%d.%m %H:%M}")
-            row.setData(ITEM, item)
-            row.setToolTip(f"{item.name}\n{item.taken_at:%Y-%m-%d %H:%M:%S}")
-            self.photos.addItem(row)
-        self._picture_ready(None)
+        self.photos.show_photos(self._inbox.items)
         count = self._inbox.count
         self._title.setText(f"Инбокс · {count} фото" if count else "Инбокс")
         today = QDate.currentDate().toPython()
@@ -150,13 +122,6 @@ class InboxView(QWidget):
         )
         self.digitize_button.setEnabled(bool(count))
         self._trash.setEnabled(bool(chosen))
-
-    def _picture_ready(self, _key) -> None:
-        for i in range(self.photos.count()):
-            row = self.photos.item(i)
-            image = self._thumbnails.image(row.data(ITEM).path, PICTURE * 2)
-            if image is not None and row.icon().isNull():
-                row.setIcon(QIcon(QPixmap.fromImage(image)))
 
     def _digitize(self) -> None:
         chosen = self.selected() or self.items()

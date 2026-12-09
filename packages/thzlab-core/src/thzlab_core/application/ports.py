@@ -57,15 +57,13 @@ class EntryStore(Protocol):
     def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
         """Move photos into the entry's `pages/`; their names relative to its folder."""
 
-    def copy_pages(
-        self, source_id: str, images: Sequence[str], entry_id: str
-    ) -> tuple[str, ...]:
-        """Copy pages of one entry (`images` as in `Entry.images`) into another's
-        `pages/`; their names relative to its folder."""
+    def copy_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        """Copy photos (another entry's pages, a photo on disk) into the entry's
+        `pages/`; they stay where they are. Their names relative to its folder."""
 
     def remove_pages(self, entry_id: str, images: Sequence[str]) -> None:
-        """Delete pages of an entry that other entries have copies of (a reading gave
-        them to those)."""
+        """Delete pages of an entry whose photos are kept elsewhere: copies in other
+        entries (a reading gave them to those), or in the inbox."""
 
     def page_files(self) -> list[Path]:
         """Every original page of every entry."""

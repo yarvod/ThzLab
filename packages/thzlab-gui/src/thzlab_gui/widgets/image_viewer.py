@@ -1,6 +1,7 @@
 """Photographed pages to read: zoom with the wheel around the cursor, drag to move,
 Fit, 1:1, turn by a quarter, a strip of the pages to go from one to another, and
-(where the pages may be put in another order) the page shown moved earlier or later."""
+(where a person edits the pages) the page shown moved earlier or later or taken out,
+and photos added."""
 
 from __future__ import annotations
 
@@ -112,11 +113,14 @@ class ImageViewer(QGraphicsView):
 
 class PageViewer(QWidget):
     """The pages of an entry: the viewer, its tools and the strip of pages. Pictures come
-    from `picture(path, size)`, which may answer later through `picture_ready`. Movable,
-    it asks to move the page shown (`moved`: from, to); whoever owns the pages moves
-    them and shows them again."""
+    from `picture(path, size)`, which may answer later through `picture_ready`.
+    Editable, it asks to move the page shown (`moved`: from, to), to take it out
+    (`removed`) or to add photos (`add_requested`); whoever owns the pages does it and
+    shows them again."""
 
     moved = Signal(int, int)
+    removed = Signal(int)  # the page shown, to be taken out of the entry
+    add_requested = Signal()
 
     def __init__(
         self,
@@ -129,7 +133,7 @@ class PageViewer(QWidget):
         self._page_size = page_size
         self._pages: list = []
         self._current = 0
-        self._movable = False
+        self._editable = False
         self.viewer = ImageViewer()
         self._zoom_label = QLabel("")
         self._zoom_label.setProperty("role", "muted")
@@ -180,8 +184,20 @@ class PageViewer(QWidget):
         self._later = _tool(
             "arrow-right-bold-outline", "Страницу позже", lambda: self._move(1)
         )
-        tools.addWidget(self._earlier)
-        tools.addWidget(self._later)
+        self._remove = _tool(
+            "image-remove-outline",
+            "Убрать это фото из записи (фото, которого нет у других записей, вернётся "
+            "в инбокс)",
+            self._remove_shown,
+        )
+        self._add = _tool(
+            "image-plus-outline", "Добавить фото в конец записи…", self.add_requested
+        )
+        for button, text in ((self._remove, "Убрать"), (self._add, "Добавить…")):
+            button.setText(text)  # not a view's tool: what a person does to the entry
+            button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        for button in (self._earlier, self._later, self._remove, self._add):
+            tools.addWidget(button)
         self._page_label = QLabel("")
         self._page_label.setProperty("role", "muted")
         tools.addWidget(self._page_label)
@@ -207,20 +223,24 @@ class PageViewer(QWidget):
     def current(self) -> int:
         return self._current
 
-    def set_movable(self, movable: bool) -> None:
-        self._movable = movable
+    def set_editable(self, editable: bool) -> None:
+        self._editable = editable
         self._show_moves()
 
     def set_pages(self, pages: Sequence) -> None:
-        """Show these pages; the page shown stays shown when it is among them."""
+        """Show these pages; the page shown stays shown when it is among them, and when
+        it was taken out, the one after it."""
         pages = list(pages)
         if pages == self._pages:
             return
-        shown = (
-            self._pages[self._current]
-            if 0 <= self._current < len(self._pages)
-            else None
-        )
+        before, place = self._pages, self._current
+        shown = before[place] if 0 <= place < len(before) else None
+        if shown in pages:
+            index = pages.index(shown)
+        elif set(pages) & set(before):  # the same entry, the page shown taken out
+            index = min(place, len(pages) - 1)
+        else:
+            index = 0 if pages else -1
         self._pages = pages
         self._strip.blockSignals(True)
         self._strip.clear()
@@ -233,7 +253,7 @@ class PageViewer(QWidget):
         self._show_empty(not pages)
         self._refresh_strip()
         self._current = -1
-        self.show_page(pages.index(shown) if shown in pages else (0 if pages else -1))
+        self.show_page(index)
 
     def show_page(self, index: int) -> None:
         if index == self._current or index >= len(self._pages):
@@ -266,15 +286,21 @@ class PageViewer(QWidget):
 
     def _move(self, step: int) -> None:
         to = self._current + step
-        if self._movable and 0 <= self._current and 0 <= to < len(self._pages):
+        if self._editable and 0 <= self._current and 0 <= to < len(self._pages):
             self.moved.emit(self._current, to)
 
+    def _remove_shown(self) -> None:
+        if self._editable and 0 <= self._current < len(self._pages):
+            self.removed.emit(self._current)
+
     def _show_moves(self) -> None:
-        shown = self._movable and len(self._pages) > 1
+        moves = self._editable and len(self._pages) > 1
         for button in (self._earlier, self._later):
-            button.setVisible(shown)
+            button.setVisible(moves)
         self._earlier.setEnabled(self._current > 0)
         self._later.setEnabled(0 <= self._current < len(self._pages) - 1)
+        self._remove.setVisible(self._editable and bool(self._pages))
+        self._add.setVisible(self._editable)
 
     def _show_empty(self, empty: bool) -> None:
         self.viewer.setVisible(not empty)

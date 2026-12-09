@@ -98,11 +98,13 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     the photo filter of file dialogs; views that pass drops on to the widget they are
     in), `html_view.py` (QtWebEngine,
     or a QTextBrowser where it cannot run, e.g. offscreen), `image_viewer.py` (zoom, pan,
-    Fit, 1:1, rotation, page strip, a page moved earlier or later),
+    Fit, 1:1, rotation, page strip, a page moved earlier or later or taken out, photos
+    added), `photo_grid.py` (photos as a grid of pictures: the inbox, the picker),
     `markdown_editor.py` (highlighting, doubts, F8 /
     Shift+F8, Ctrl+. unmarks one).
   - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, tags completed after `#`),
-    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты; pages moved earlier or later;
+    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты; pages moved earlier or later,
+    taken out (back to the inbox when no other entry has them) or added;
     folders and files dropped on it are attached, photos become its pages or go to
     the inbox, as a person answers),
     `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF
@@ -111,7 +113,9 @@ A uv workspace of four packages; dependencies point one way: gui → core ← cl
     the header; what the model found of the pages, a button each: another order,
     a page missing after or before, a reading out of date; pages moved there;
     Re-digitize shown against the current text; a draft with no date joins the entry it
-    goes on from), `attempts_view.py` (what the model was told and answered),
+    goes on from; a photo given by mistake taken out, one added and read again),
+    `photo_picker.py` (photos to add: of the inbox or from disk),
+    `attempts_view.py` (what the model was told and answered),
     `log_view.py` (Help → the program's log), `tables_view.py`, `calendar_view.py`,
     `settings_dialog.py` (models, journal, tags, updates), `update_dialog.py`, `welcome.py`.
   - `updates.py` (the latest GitHub release: check, download, start the updater) and

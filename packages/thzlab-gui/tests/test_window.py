@@ -30,7 +30,7 @@ from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
 from thzlab_gui.screens import Screen
-from thzlab_gui.views import entry_view, review_view
+from thzlab_gui.views import entry_view, photo_picker, review_view
 from thzlab_gui.views.attempts_view import attempt_title
 from thzlab_gui.views.entry_view import REPORTS_TAB
 from thzlab_gui.widgets.image_viewer import ImageViewer
@@ -738,6 +738,115 @@ def test_a_page_moved_earlier_or_later(window, journal, photo):
     wait_until(lambda: viewer._pages[0].name == "p2.jpg")
     assert viewer._current == 0  # the page moved stays shown
     assert not viewer._earlier.isEnabled() and viewer._later.isEnabled()
+
+
+def chosen_first(dialog) -> int:
+    """The picker answered as a person would: the first photo chosen, Добавить."""
+    dialog.photos.item(0).setSelected(True)
+    dialog.add.click()
+    return dialog.result()
+
+
+def test_a_photo_given_by_mistake_is_taken_out_on_review_and_added_back(
+    window, journal, photo, monkeypatch
+):
+    """Taken out, a photo no other entry has goes back to the inbox and the reading is
+    out of date; added again from the inbox, the entry is read over its pages."""
+    digitized(window, photo)
+    window.sidebar.open_place("review")
+    review = window.review_view
+    entry_id = review.model.entry.id
+    review.pages.show_page(1)
+    assert not review.pages._remove.isHidden() and not review.pages._add.isHidden()
+
+    review.pages._remove.click()
+
+    assert journal.entry(entry_id).images == ("pages/p1.jpg",)
+    assert review.pages._pages == [journal.page_path(entry_id, "pages/p1.jpg")]
+    assert review.pages._current == 0  # the page before it, the last now
+    assert [n.kind for n in review.notes.shown] == ["stale"]
+    assert len(window.inbox_view.items()) == 1
+    assert "в инбоксе" in window.statusBar().currentMessage()
+
+    shown = []
+    monkeypatch.setattr(
+        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
+    )
+    monkeypatch.setattr(photo_picker.PhotoPicker, "exec", chosen_first)
+    review.pages._add.click()
+    wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
+
+    assert len(journal.entry(entry_id).images) == 2
+    assert window.inbox_view.items() == []
+    assert review.notes.shown == []  # read again over both
+
+
+def test_the_pages_of_an_entry_are_taken_out_and_added(
+    window, journal, photo, monkeypatch
+):
+    digitized(window, photo)
+    (entry_id,) = window.entries.entry_ids()
+    window.show_screen(Screen.ENTRIES)
+    window.entry_list.select(entry_id)
+    viewer = window.entry_view._original
+    viewer.show_page(0)
+
+    viewer._remove.click()
+
+    assert journal.entry(entry_id).images == ("pages/p2.jpg",)
+    wait_until(lambda: len(viewer._pages) == 1)
+    (back,) = journal.inbox()
+
+    later = photo("later.jpg", datetime(2026, 12, 8, 15, 0))
+    monkeypatch.setattr(
+        entry_view, "choose_pages", lambda parent, items, thumbs: [items[0].path, later]
+    )
+    monkeypatch.setattr(review_view.ProposalDialog, "exec", lambda dialog: 0)
+    viewer._add.click()
+    wait_until(lambda: window.queue.pending == 0)
+
+    # In the order taken: the photo back from the inbox, then the later one
+    assert journal.entry(entry_id).images == (
+        "pages/p2.jpg",
+        "pages/p3.jpg",
+        "pages/p4.jpg",
+    )
+    assert journal.inbox() == [] and later.is_file()
+    assert window.screen is Screen.REVIEW  # an entry read already is read again
+
+    journal.save(replace(journal.entry(entry_id), status=Status.DIGITIZING))
+    window.entry_view.show_entry(entry_id)
+    assert viewer._remove.isHidden() and viewer._add.isHidden()
+
+
+def test_photos_to_add_are_chosen_from_the_inbox_or_from_disk(
+    window, journal, photo, monkeypatch
+):
+    taken = datetime(2026, 12, 8, 14, 30)
+    items = journal.add_to_inbox(
+        [photo("a.jpg", taken), photo("b.jpg", taken, color=(9, 9, 9))]
+    )
+    picker = photo_picker.PhotoPicker(items, window.thumbnails, window)
+    assert [i.path for i in picker.photos.photos()] == [i.path for i in items]
+    assert not picker.add.isEnabled()
+    picker.photos.item(1).setSelected(True)
+    assert picker.add.isEnabled()
+    picker.add.click()
+    assert picker.result() == photo_picker.QDialog.Accepted
+    assert picker.paths == [items[1].path]
+
+    on_disk = photo("c.jpg", taken, color=(90, 9, 9))
+    monkeypatch.setattr(
+        QFileDialog, "getOpenFileNames", lambda *a, **k: ([str(on_disk)], "")
+    )
+    picker = photo_picker.PhotoPicker(items, window.thumbnails, window)
+    (disk,) = [
+        b for b in picker.findChildren(photo_picker.QPushButton) if "диска" in b.text()
+    ]
+    disk.click()
+    assert picker.paths == [on_disk]
+    # With nothing in the inbox, straight from disk
+    assert photo_picker.choose_pages(window, [], window.thumbnails) == [on_disk]
 
 
 def test_deleting_an_entry_asks_and_moves_it_to_the_trash(window, journal, monkeypatch):

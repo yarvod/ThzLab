@@ -250,15 +250,58 @@ class Journal:
             )
             return self._store(entry, keep_history=False)
 
-    def add_pages(self, entry_id: str, items: Sequence[InboxItem]) -> Entry:
-        """Photos of the inbox become the entry's last pages, in this order; they move
-        into it. Read the entry again (`propose`) to have them read with the others."""
-        if not items:
+    def add_pages(
+        self, entry_id: str, paths: Iterable[Path]
+    ) -> tuple[Entry, tuple[str, ...]]:
+        """Photos (and the photos of folders) become the entry's last pages, in the
+        order taken: a photo of the inbox moves in, a photo the entry has is skipped,
+        any other is copied in, another entry's too (a page where one entry ends and
+        the next begins is both's). The entry and the pages added. Read the entry
+        again (`propose`) to have them read with the others."""
+        photos = self._inbox.photos(paths)
+        if not photos:
             raise JournalError("no photos to add")
         with self._lock:
             entry = self._entries.read(entry_id)
-            added = self._entries.add_pages(entry_id, [item.path for item in items])
-            return self.save(replace(entry, images=(*entry.images, *added)))
+            known = self._photos(entry)
+            waiting = {item.sha256: item.path for item in self.inbox()}
+            added: list[str] = []
+            for item in in_order(self._images.describe(path) for path in photos):
+                if item.sha256 in known:
+                    continue
+                known.add(item.sha256)
+                if item.sha256 in waiting:
+                    added += self._entries.add_pages(entry_id, [waiting[item.sha256]])
+                else:
+                    added += self._entries.copy_pages(entry_id, [item.path])
+            if not added:
+                return entry, ()
+            return self.save(replace(entry, images=(*entry.images, *added))), tuple(
+                added
+            )
+
+    def remove_page(self, entry_id: str, image: str) -> tuple[Entry, InboxItem | None]:
+        """A page out of the entry: a photo the model gave it that is another entry's,
+        or no entry's. A photo another entry has too is deleted here (that one keeps
+        it); else it goes back to the inbox, to be read with others or thrown away:
+        the entry, and the photo in the inbox (None when it was deleted). Read the
+        entry again to have the model read the pages left."""
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            if image not in entry.images:
+                raise JournalError(f"{image} is not a page of {entry_id}")
+            path = self.page_path(entry_id, image)
+            digest = self._images.sha256(path)
+            folder = self._entries.entry_dir(entry_id)
+            elsewhere = any(
+                self._images.sha256(other) == digest
+                for other in self._entries.page_files()
+                if folder not in other.parents
+            )
+            back = None if elsewhere else self._images.describe(self._inbox.add(path))
+            self._entries.remove_pages(entry_id, [image])
+            kept = tuple(i for i in entry.images if i != image)
+            return self.save(replace(entry, images=kept)), back
 
     def order_pages(self, entry_id: str, images: Sequence[str]) -> Entry:
         """The entry's pages in another order, none added or left out. Read it again
@@ -286,7 +329,9 @@ class Journal:
                 for image in part.images
                 if self._images.sha256(self.page_path(part.id, image)) not in known
             ]
-            added = self._entries.copy_pages(part.id, new, whole.id)
+            added = self._entries.copy_pages(
+                whole.id, [self.page_path(part.id, image) for image in new]
+            )
             joined = self.save(
                 replace(
                     whole,
@@ -399,7 +444,12 @@ class Journal:
         return self._entries.entry_dir(entry_id) / image
 
     def thumbnail(self, photo: Path, size: int = 256) -> Path:
-        return self._images.thumbnail(photo, size)
+        """A picture of the photo; a photo moved since it was asked for (into an entry,
+        out of one) is a JournalError."""
+        try:
+            return self._images.thumbnail(photo, size)
+        except FileNotFoundError:
+            raise JournalError(f"{photo.name} is not there any more") from None
 
     def attachments(self, entry: Entry) -> list[Attachment]:
         """The folders and files attached to an entry, as they are now."""
@@ -623,7 +673,9 @@ class Journal:
         """Another entry found on the photos of `source`: a draft of its own, with
         copies of its photos and the attempts that read them."""
         entry_id = self._new_id()
-        images = self._entries.copy_pages(source.id, found.pages, entry_id)
+        images = self._entries.copy_pages(
+            entry_id, [self.page_path(source.id, page) for page in found.pages]
+        )
         for attempt in kept_as(reading, dict(zip(found.pages, images))):
             self._entries.add_attempt(entry_id, attempt)
         entry = Entry(

@@ -211,7 +211,9 @@ class MainWindow(QMainWindow):
         all of them, its proposal shown on the review."""
         added = self.journal.add_pages(entry_id, paths)
         if not added:
-            self.statusBar().showMessage("Эти фото уже в журнале", STATUS_MESSAGE_MS)
+            self.statusBar().showMessage(
+                "У записи уже есть эти фото", STATUS_MESSAGE_MS
+            )
             return 0
         self.statusBar().showMessage(f"Страниц добавлено: {added}", STATUS_MESSAGE_MS)
         if not self.journal.journal.entry(entry_id).status.unread:
@@ -490,6 +492,8 @@ class MainWindow(QMainWindow):
         self.entry_view.attempts_requested.connect(self.show_attempts)
         self.entry_view.photos_dropped.connect(self.import_photos)
         self.entry_view.pages_dropped.connect(self.add_pages)
+        self.entry_view.page_removed.connect(self._page_removed)
+        self.review_view.page_removed.connect(self._page_removed)
         self.review_view.attempts_requested.connect(self.show_attempts)
         self.inbox_view.import_requested.connect(self.choose_photos)
         self.inbox_view.sent.connect(self._sent_to_model)
@@ -550,6 +554,14 @@ class MainWindow(QMainWindow):
     def _redigitize(self, entry_id: str) -> None:
         self.review_entry(entry_id)
         self.review.redigitize()
+
+    def _page_removed(self, to_inbox: bool) -> None:
+        where = "оно в инбоксе" if to_inbox else "оно осталось у другой записи"
+        self.statusBar().showMessage(
+            f"Фото убрано из записи, {where}. Текст прежний, пока страницы не "
+            "распознаны заново",
+            STATUS_MESSAGE_MS,
+        )
 
     def _sent_to_model(self, photos: int) -> None:
         self.statusBar().showMessage(

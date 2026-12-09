@@ -37,6 +37,7 @@ from thzlab_gui.models.search import SearchModel
 from thzlab_gui.models.thumbnails import PAGE_SIZE, Thumbnails
 from thzlab_gui.render import mermaid_script, render
 from thzlab_gui.views.attachments_view import AttachmentsBar
+from thzlab_gui.views.photo_picker import choose_pages
 from thzlab_gui.views.report_view import ReportView, reports_of
 from thzlab_gui.widgets.chips import ChipRow
 from thzlab_gui.widgets.drops import local_paths, pass_drops
@@ -132,6 +133,7 @@ class EntryView(QWidget):
     attempts_requested = Signal(str)  # what the model was told and answered
     photos_dropped = Signal(list)  # Paths of photos dropped on it, for the inbox
     pages_dropped = Signal(str, list)  # entry id, Paths of photos to be its pages
+    page_removed = Signal(bool)  # whether the photo went back to the inbox
     # Photos dropped: asked where they go once the drop is over (queued), since the
     # program they were dragged from waits for the drop to end (Explorer stands still)
     _photos_landed = Signal(object, list)  # the Entry, Paths
@@ -148,6 +150,7 @@ class EntryView(QWidget):
         super().__init__(parent)
         self._journal = journal
         self._search = search
+        self._thumbnails = thumbnails
         self._waiting = waiting
         self.entry: Entry | None = None
         self._banner_actions = {
@@ -220,8 +223,9 @@ class EntryView(QWidget):
         side.setSizes([500, 500])
         for viewer in (self._original, self._side_original):
             thumbnails.ready.connect(viewer.picture_ready)
-            viewer.set_movable(True)
             viewer.moved.connect(self._move_page)
+            viewer.removed.connect(self._remove_page)
+            viewer.add_requested.connect(self._add_pages)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(self._text, "Текст")
@@ -289,8 +293,10 @@ class EntryView(QWidget):
         self.tabs.setTabText(REPORTS_TAB, f"Отчёты ({len(reports)})")
         self.tabs.setTabVisible(REPORTS_TAB, bool(reports))
         pages = [self._journal.journal.page_path(entry.id, i) for i in entry.images]
-        self._original.set_pages(pages)
-        self._side_original.set_pages(pages)
+        for viewer in (self._original, self._side_original):
+            viewer.set_pages(pages)
+            # Not while the model reads them: it gives the entries it finds their pages
+            viewer.set_editable(entry.status is not Status.DIGITIZING)
         self._render()
 
     def refresh(self) -> None:
@@ -331,6 +337,20 @@ class EntryView(QWidget):
         them so."""
         if self.entry is not None:
             self._journal.move_page(self.entry.id, index, to)
+
+    def _remove_page(self, index: int) -> None:
+        """A page out of the entry; its text stays (read it again to have the model
+        read the pages left)."""
+        if self.entry is not None:
+            self.page_removed.emit(self._journal.remove_page(self.entry.id, index))
+
+    def _add_pages(self) -> None:
+        """Photos chosen, of the inbox or from disk, to be the entry's last pages."""
+        if self.entry is None:
+            return
+        paths = choose_pages(self, self._journal.journal.inbox(), self._thumbnails)
+        if paths:
+            self.pages_dropped.emit(self.entry.id, paths)
 
     def _place_photos(self, entry: Entry, photos: list) -> None:
         where = photos_destination(self, len(photos), entry.title or "Без названия")

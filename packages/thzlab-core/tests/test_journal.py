@@ -230,10 +230,11 @@ def test_pages_added_later_are_read_with_the_others(journal, photo, monkeypatch)
     """A page photographed later joins the entry; read again, the entry is read over all
     its pages, and a date that begins on the new page becomes a draft of its own, once."""
     entry = digitized_entry(journal, photo, "a.jpg")
-    later = journal.add_to_inbox([photo("b.jpg", TAKEN + timedelta(days=1))])
+    (later,) = journal.add_to_inbox([photo("b.jpg", TAKEN + timedelta(days=1))])
 
-    added = journal.add_pages(entry.id, later)
+    added, new_pages = journal.add_pages(entry.id, [later.path])
     assert added.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert new_pages == ("pages/p2.jpg",)
     assert journal.page_path(entry.id, "pages/p2.jpg").is_file()
     assert journal.inbox() == []
     assert journal.history(entry.id)
@@ -288,8 +289,8 @@ def test_a_photo_an_entry_has_is_not_joined_twice(journal, photo, monkeypatch):
 
 def test_the_pages_of_an_entry_are_put_in_another_order(journal, photo):
     entry = digitized_entry(journal, photo, "a.jpg")
-    entry = journal.add_pages(
-        entry.id, journal.add_to_inbox([photo("b.jpg", TAKEN + timedelta(minutes=1))])
+    entry, _ = journal.add_pages(
+        entry.id, [photo("b.jpg", TAKEN + timedelta(minutes=1))]
     )
     assert [a.pages for a in journal.attempts(entry.id)] == [["pages/p1.jpg"]]
 
@@ -337,6 +338,66 @@ def test_photos_sent_together_become_entries_each_with_its_photos(
         reading = journal.attempts(draft.id)
         assert notes(journal.entry(draft.id), reading) == ReadingNotes()
     assert journal.attempts(other.id)[-1].pages == [None, *other.images]
+
+
+def test_a_thumbnail_of_a_photo_gone_is_a_journal_error(journal, photo):
+    """A picture asked for while the photo moved (into an entry, out of one) is not
+    an unexpected failure: the photo is not there."""
+    (item,) = journal.add_to_inbox([photo("a.jpg", TAKEN)])
+    journal.create_entry([item])
+    with pytest.raises(JournalError, match="a.jpg"):
+        journal.thumbnail(item.path)
+
+
+def test_pages_are_added_from_the_inbox_from_disk_or_from_another_entry(
+    journal, photo, monkeypatch
+):
+    """A photo of the inbox moves in, one the entry has is skipped, others are copied:
+    the photo on disk stays, another entry keeps its page (now both have it)."""
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    entry = journal.create_entry(taken_one_after_another(journal, photo, 3))
+    first, other = journal.digitize(entry.id)  # p1, p2 and a copy of p2, p3
+    (waiting,) = journal.add_to_inbox([photo("w.jpg", TAKEN + timedelta(hours=2))])
+    on_disk = photo("d.jpg", TAKEN + timedelta(hours=1))
+    theirs = journal.page_path(other.id, other.images[-1])
+
+    added, pages = journal.add_pages(
+        first.id,
+        [waiting.path, on_disk, theirs, journal.page_path(first.id, first.images[0])],
+    )
+
+    # In the order taken: the other entry's p3, the photo on disk, the inbox's
+    assert pages == ("pages/p3.jpg", "pages/p4.jpg", "pages/p5.jpg")
+    assert added.images == first.images + pages
+    assert journal.inbox() == [] and on_disk.is_file() and theirs.is_file()
+    assert (
+        journal.page_path(first.id, "pages/p3.jpg").read_bytes() == theirs.read_bytes()
+    )
+    assert journal.add_pages(first.id, [on_disk]) == (added, ())
+
+
+def test_a_page_the_model_gave_by_mistake_is_taken_out(journal, photo, monkeypatch):
+    """A photo another entry has too is deleted from this one; a photo no other entry
+    has goes back to the inbox: nothing is lost."""
+    entry = journal.create_entry(taken_one_after_another(journal, photo, 3))
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    first, other = journal.digitize(entry.id)
+    shared = journal.page_path(entry.id, "pages/p2.jpg").read_bytes()
+
+    kept, back = journal.remove_page(first.id, "pages/p2.jpg")
+
+    assert back is None and journal.inbox() == []  # the other entry has it
+    assert kept.images == ("pages/p1.jpg",) == journal.entry(first.id).images
+    assert not journal.page_path(first.id, "pages/p2.jpg").exists()
+    assert journal.page_path(other.id, other.images[0]).read_bytes() == shared
+    assert notes(kept, journal.attempts(first.id)).stale  # read the rest again
+    assert journal.history(first.id)
+
+    kept, back = journal.remove_page(first.id, "pages/p1.jpg")
+
+    assert kept.images == () and journal.inbox() == [back]
+    with pytest.raises(JournalError):
+        journal.remove_page(first.id, "pages/p1.jpg")
 
 
 class Session(SimulatedDigitizer):
