@@ -1,3 +1,4 @@
+import io
 import os
 import threading
 from dataclasses import replace
@@ -17,10 +18,34 @@ from thzlab_core.domain.entry import Status
 TAKEN = datetime(2026, 12, 8, 14, 31).astimezone()
 
 
-def digitized_entry(journal, photo, name="p.jpg", taken=TAKEN):
+class OnDay:
+    """The journal's model, the first entry it finds dated `day`."""
+
+    def __init__(self, model, day: str):
+        self._model = model
+        self._day = day
+        self.model, self.server = model.model, model.server
+
+    def digitize(self, pages, context):
+        result = self._model.digitize(pages, context)
+        result.answer.entries[0].date = self._day
+        return result
+
+
+def digitized_entry(journal, photo, name="p.jpg", taken=TAKEN, day=None):
+    """An entry of a photo, read; of `day` when given (a day the journal has an entry
+    of already would join it)."""
     items = journal.add_to_inbox([photo(name, taken)])
     entry = journal.create_entry(items)
-    (draft,) = journal.digitize(entry.id)
+    if day is None:
+        (draft,) = journal.digitize(entry.id)
+        return draft
+    model = journal._digitizer
+    journal._digitizer = lambda provider: OnDay(model(provider), day)
+    try:
+        (draft,) = journal.digitize(entry.id)
+    finally:
+        journal._digitizer = model
     return draft
 
 
@@ -262,7 +287,9 @@ def test_a_part_joins_the_entry_it_goes_on_from(journal, photo):
     date, joins the entry of the first."""
     whole = digitized_entry(journal, photo, "a.jpg", TAKEN)
     whole = journal.save(replace(journal.accept(whole.id), tags=("iv",)))
-    part = digitized_entry(journal, photo, "b.jpg", TAKEN + timedelta(minutes=2))
+    part = digitized_entry(
+        journal, photo, "b.jpg", TAKEN + timedelta(minutes=2), day="2026-12-09"
+    )
     part = journal.save(replace(part, date=None, body="продолжение\n", tags=("cryo",)))
     assert [s.id for s in journal.preceding(part.id)] == [whole.id]
 
@@ -285,6 +312,124 @@ def test_a_photo_an_entry_has_is_not_joined_twice(journal, photo, monkeypatch):
     first, later = journal.digitize(entry.id)  # copies of one photo
     assert journal.preceding(later.id) == []  # an entry of its own photo is not one
     assert journal.join(later.id, first.id).images == ("pages/p1.jpg",)
+
+
+def test_pages_of_a_day_sent_again_join_its_entry(journal, photo):
+    """A day is one entry: photos of a day the journal has an entry of, sent to the
+    model apart, join that entry (a draft again, to check what came) instead of
+    making a second one of the day."""
+    first = journal.accept(digitized_entry(journal, photo, "a.jpg").id)
+    later = photo("b.jpg", TAKEN + timedelta(hours=1), color=(1, 2, 3))
+    items = journal.add_to_inbox([later])
+    sent = journal.create_entry(items)
+
+    (joined,) = journal.digitize(sent.id)
+
+    assert joined.id == first.id and joined.status is Status.DRAFT
+    assert joined.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert joined.body.count("## IV при 4.2 K") == 2  # its text and what was read
+    assert journal.count() == 1
+    assert (journal.root / ".trash" / "entries" / sent.id).is_dir()
+
+
+def test_a_page_with_no_date_joins_the_entry_of_today(journal, photo, monkeypatch):
+    """A page the model finds no date on belongs to the day it was read: today, which
+    has an entry already."""
+    today = journal.new_entry("Сегодня", "утро\n")
+    model = journal._digitizer
+    monkeypatch.setattr(journal, "_digitizer", lambda p: OnDay(model(p), None))
+    sent = journal.create_entry(journal.add_to_inbox([photo("a.jpg", TAKEN)]))
+
+    (joined,) = journal.digitize(sent.id)
+
+    assert joined.id == today.id and joined.images == ("pages/p1.jpg",)
+    assert joined.body.startswith("утро\n\n## IV")
+
+
+def test_a_new_date_on_a_page_added_later_joins_the_entry_of_that_day(
+    journal, photo, monkeypatch
+):
+    entry = digitized_entry(journal, photo, "a.jpg")
+    ninth = journal.save(replace(journal.new_entry("Девятое"), date=date(2026, 12, 9)))
+    journal.add_pages(entry.id, [photo("b.jpg", TAKEN + timedelta(days=1))])
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+
+    (joined,) = journal.propose(entry.id).drafts
+
+    assert joined.id == ninth.id and joined.images == ("pages/p1.jpg",)
+    assert journal.count() == 2
+
+
+class Seen(SimulatedDigitizer):
+    """Keeps the pictures it was given."""
+
+    def __init__(self):
+        super().__init__()
+        self.pages = []
+
+    def digitize(self, pages, context):
+        self.pages = list(pages)
+        return super().digitize(pages, context)
+
+
+def test_a_page_turned_stays_turned_and_the_model_reads_it_so(
+    journal, photo, monkeypatch
+):
+    from PIL import Image
+
+    items = journal.add_to_inbox(
+        [photo("a.jpg", TAKEN, size=(300, 200)), photo("b.jpg", TAKEN, (200, 300))]
+    )
+    entry = journal.create_entry(items)
+    first, second = entry.images
+
+    turned = journal.rotate_page(entry.id, first, 90)
+
+    assert turned.rotation(first) == 90 and turned.rotation(second) == 0
+    assert "rotations: {pages/p1.jpg: 90}" in journal.entry_file(entry.id).read_text(
+        encoding="utf-8"
+    )
+    assert journal.history(entry.id) == []  # how a page is held is no new version
+    assert journal.summary(entry.id).rotation == 90
+    assert journal.rotate_page(entry.id, first, 90) == turned
+    with pytest.raises(JournalError):
+        journal.rotate_page(entry.id, first, 45)
+    with pytest.raises(JournalError):
+        journal.rotate_page(entry.id, "pages/p9.jpg", 90)
+
+    model = Seen()
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: model)
+    (draft,) = journal.digitize(entry.id)
+    sizes = []
+    for page in model.pages:
+        with Image.open(io.BytesIO(page)) as picture:
+            sizes.append(picture.size)
+    assert sizes == [(200, 300), (200, 300)]  # the first turned upright
+    assert draft.rotation(first) == 90  # reading keeps how the pages are held
+
+    reopened = open_journal(journal.root, simulate=True)
+    assert reopened.entry(entry.id).rotation(first) == 90
+    reopened.close()
+    kept, _ = journal.remove_page(entry.id, first)
+    assert kept.rotations == ()
+
+
+def test_copies_of_a_turned_page_are_turned_too(journal, photo, monkeypatch):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
+    entry = journal.create_entry(journal.add_to_inbox([photo("a.jpg", TAKEN)]))
+    journal.rotate_page(entry.id, "pages/p1.jpg", 180)
+
+    first, later = journal.digitize(entry.id)  # copies of one photo
+
+    assert first.rotation("pages/p1.jpg") == later.rotation("pages/p1.jpg") == 180
+
+
+def test_a_long_list_is_read_page_by_page(journal):
+    """Every entry once, read in pages: the list of a journal of hundreds of entries."""
+    made = {journal.new_entry(f"Запись {n}").id for n in range(25)}
+    pages = [journal.search("", limit=10, offset=offset) for offset in (0, 10, 20)]
+    found = [hit.entry.id for page in pages for hit in page]
+    assert len(found) == 25 and set(found) == made
 
 
 def test_the_pages_of_an_entry_are_put_in_another_order(journal, photo):
@@ -501,21 +646,29 @@ class CutOff(SimulatedDigitizer):
 
 
 def test_an_entry_the_model_found_cut_off_is_the_likeliest(journal, photo, monkeypatch):
-    early = digitized_entry(journal, photo, "a.jpg", TAKEN)
+    early = digitized_entry(journal, photo, "a.jpg", TAKEN, day="2026-12-01")
     monkeypatch.setattr(journal, "_digitizer", lambda provider: CutOff())
-    cut = digitized_entry(journal, photo, "b.jpg", TAKEN - timedelta(minutes=10))
+    cut = digitized_entry(
+        journal, photo, "b.jpg", TAKEN - timedelta(minutes=10), day="2026-12-02"
+    )
     monkeypatch.undo()
-    part = digitized_entry(journal, photo, "c.jpg", TAKEN + timedelta(minutes=5))
+    part = digitized_entry(
+        journal, photo, "c.jpg", TAKEN + timedelta(minutes=5), day="2026-12-03"
+    )
     # `early` was photographed after `cut`, nearer the part, but goes on nowhere
     assert [s.id for s in journal.preceding(part.id)] == [cut.id, early.id]
 
 
 def test_the_entry_photographed_right_before_is_the_likeliest(journal, photo):
-    early = digitized_entry(journal, photo, "a.jpg", TAKEN)
-    before = digitized_entry(journal, photo, "b.jpg", TAKEN + timedelta(minutes=10))
-    after = digitized_entry(journal, photo, "d.jpg", TAKEN + timedelta(minutes=30))
-    part = digitized_entry(journal, photo, "c.jpg", TAKEN + timedelta(minutes=20))
-    old = digitized_entry(journal, photo, "e.jpg", TAKEN + timedelta(minutes=15))
+    def entry(name, minutes, day):
+        taken = TAKEN + timedelta(minutes=minutes)
+        return digitized_entry(journal, photo, name, taken, day=f"2026-12-0{day}")
+
+    early = entry("a.jpg", 0, 1)
+    before = entry("b.jpg", 10, 2)
+    after = entry("d.jpg", 30, 3)
+    part = entry("c.jpg", 20, 4)
+    old = entry("e.jpg", 15, 5)
     journal.save(replace(old, created=old.created - timedelta(days=3)))
     typed = journal.new_entry("Без фото", "текст")
 

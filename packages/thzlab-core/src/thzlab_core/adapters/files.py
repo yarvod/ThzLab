@@ -43,6 +43,7 @@ FIELDS = (
     "tags",
     "attachments",
     "images",
+    "rotations",
     "summary",
 )
 _VERSION_TIME = "%Y-%m-%dT%H-%M-%S"
@@ -226,7 +227,7 @@ def unique(path: Path) -> Path:
 def render_entry(entry: Entry) -> str:
     lines = [
         "---",
-        *(f"{name}: {_yaml(getattr(entry, name))}" for name in FIELDS),
+        *(f"{name}: {_yaml(_field(entry, name))}" for name in FIELDS),
         "---",
     ]
     body = (
@@ -250,6 +251,7 @@ def parse_entry(entry_id: str, text: str, modified: datetime) -> Entry:
             tags=_strings(meta.get("tags")),
             attachments=_strings(meta.get("attachments")),
             images=_strings(meta.get("images")),
+            rotations=_rotations(meta.get("rotations")),
             summary=str(meta.get("summary") or ""),
             body=body,
         )
@@ -298,6 +300,12 @@ def _split(entry_id: str, text: str) -> tuple[dict, str]:
     return meta, rest.removeprefix("\n")  # and the blank line after it
 
 
+def _field(entry: Entry, name: str):
+    """A field as the front matter writes it: the turned pages as a mapping."""
+    value = getattr(entry, name)
+    return dict(value) if name == "rotations" else value
+
+
 def _yaml(value) -> str:
     if value is None:
         return "null"
@@ -309,6 +317,8 @@ def _yaml(value) -> str:
         return value.isoformat()
     if isinstance(value, tuple):
         return _dump(list(value), default_flow_style=True)
+    if isinstance(value, dict):
+        return _dump(value, default_flow_style=True, sort_keys=False)
     if isinstance(value, str) and "\n" in value:
         return _dump(value, default_style='"')
     return _dump(value)
@@ -339,6 +349,14 @@ def _datetime(value, default: datetime) -> datetime:
     else:
         moment = datetime.fromisoformat(str(value))
     return moment if moment.tzinfo else moment.astimezone()
+
+
+def _rotations(value) -> tuple[tuple[str, int], ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, dict):
+        raise ValueError("rotations are pages and their degrees")
+    return tuple((str(image), int(degrees)) for image, degrees in value.items())
 
 
 def _strings(value) -> tuple[str, ...]:

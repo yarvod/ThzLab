@@ -289,6 +289,7 @@ class ReviewView(QWidget):
         self.pages = PageViewer(thumbnails.image, PAGE_SIZE)
         self.pages.set_editable(True)
         self.pages.moved.connect(model.move_page)
+        self.pages.rotated.connect(model.rotate_page)
         self.pages.removed.connect(self._remove_page)
         self.pages.add_requested.connect(self._add_pages)
         thumbnails.ready.connect(self.pages.picture_ready)
@@ -556,7 +557,8 @@ class ReviewView(QWidget):
 
     def _show_pages(self, entry: Entry) -> None:
         self.pages.set_pages(
-            [self._journal.journal.page_path(entry.id, i) for i in entry.images]
+            [self._journal.journal.page_path(entry.id, i) for i in entry.images],
+            [entry.rotation(i) for i in entry.images],
         )
         self._redigitize.setEnabled(bool(entry.images))
 

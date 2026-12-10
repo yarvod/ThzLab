@@ -178,14 +178,14 @@ class QueueView(QWidget):
         chosen = current.data(ENTRY) if current else None
         self.list.clear()
         for item in self._queue.items:
-            summary = self._journal.journal.summary(item.entry_id)
-            title = (summary.title if summary else "") or item.entry_id
+            summary = self._journal.journal.summary(item.shown)
+            title = (summary.title if summary else "") or item.shown
             icon, color, _ = LOOKS[item.state]
             row = QListWidgetItem(theme.icon(icon, color), item_line(item, title))
-            row.setData(ENTRY, item.entry_id)
-            row.setToolTip(item.message or item.entry_id)
+            row.setData(ENTRY, item.shown)
+            row.setToolTip(item.message or item.shown)
             self.list.addItem(row)
-            if item.entry_id == chosen:
+            if item.shown == chosen:
                 self.list.setCurrentItem(row)
 
     def _pause_clicked(self) -> None:

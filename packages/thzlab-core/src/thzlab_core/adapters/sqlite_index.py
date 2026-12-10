@@ -18,8 +18,9 @@ from thzlab_core.domain.entry import Entry, EntrySummary, Status, summarize
 from thzlab_core.domain.markdown import Table, plain
 from thzlab_core.domain.query import Facet, Facets, Has, Hit, Query, TableRef
 
-# 2: stamps are text (adapters/files.py); 3: no devices; 4: no notebooks, no page numbers
-SCHEMA_VERSION = 4
+# 2: stamps are text (adapters/files.py); 3: no devices; 4: no notebooks, no page numbers;
+# 5: the first page's rotation
+SCHEMA_VERSION = 5
 _MARK_START = ""  # private-use characters around matched words of a snippet
 _MARK_END = ""
 _SNIPPET_TOKENS = 16
@@ -41,6 +42,7 @@ CREATE TABLE entries(
     summary TEXT NOT NULL,
     first_line TEXT NOT NULL,
     image TEXT,
+    rotation INTEGER NOT NULL,
     tables INTEGER NOT NULL,
     diagrams INTEGER NOT NULL,
     doubts INTEGER NOT NULL
@@ -78,8 +80,8 @@ class SqliteIndex:
             self._remove(db, entry.id)
             n = db.execute(
                 "INSERT INTO entries(id, stamp, title, date, day, created, updated, status,"
-                " tags, summary, first_line, image, tables, diagrams, doubts)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " tags, summary, first_line, image, rotation, tables, diagrams, doubts)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     entry.id,
                     stamp,
@@ -93,6 +95,7 @@ class SqliteIndex:
                     entry.summary,
                     summary.first_line,
                     summary.image,
+                    summary.rotation,
                     summary.tables,
                     summary.diagrams,
                     summary.doubts,
@@ -135,8 +138,12 @@ class SqliteIndex:
             if query.has_text
             else "''"
         )
+        # To the last tie: a list read page by page (LIMIT, OFFSET) neither skips nor
+        # repeats an entry
         order = (
-            f"{_RANK}, e.day DESC" if query.has_text else "e.day DESC, e.created DESC"
+            f"{_RANK}, e.day DESC, e.n DESC"
+            if query.has_text
+            else "e.day DESC, e.created DESC, e.n DESC"
         )
         rows = self._db().execute(
             f"SELECT e.*, {snippet} AS snippet FROM {source} WHERE {where}"
@@ -324,6 +331,7 @@ def _summary(row: sqlite3.Row) -> EntrySummary:
         summary=row["summary"],
         first_line=row["first_line"],
         image=row["image"],
+        rotation=row["rotation"],
         tables=row["tables"],
         diagrams=row["diagrams"],
         doubts=row["doubts"],

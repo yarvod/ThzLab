@@ -1,11 +1,12 @@
 from dataclasses import replace
 from datetime import date, datetime
 
-from conftest import wait_until
+from conftest import NewDays, wait_until
 from PySide6.QtCore import Qt
 from thzlab_core.adapters.simulated import SimulatedDigitizer
 from thzlab_core.domain.entry import Status
 from thzlab_gui.models.digitizing import DigitizeQueue, State
+from thzlab_gui.models import entries as entries_module
 from thzlab_gui.models.entries import DayRow, EntryListModel, EntryRow, day_label
 from thzlab_gui.models.inbox import InboxModel
 from thzlab_gui.models.journal import JournalModel
@@ -13,6 +14,7 @@ from thzlab_gui.models.navigation import NavigationModel
 from thzlab_gui.models.review import ReviewModel
 from thzlab_gui.models.search import SearchModel
 from thzlab_gui.models.tables import GroupGrid, TablesModel
+from thzlab_gui.models.thumbnails import Thumbnails
 
 
 def models(journal):
@@ -96,7 +98,11 @@ def test_photos_sent_together_become_the_entries_the_model_finds(
     assert [len(d.images) for d in drafts] == [1, 1, 1]  # each its own photo
 
 
-def test_review_edits_accepts_and_goes_to_the_next_draft(app, journal, photo):
+def test_review_edits_accepts_and_goes_to_the_next_draft(
+    app, journal, photo, monkeypatch
+):
+    days = NewDays()
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: days)
     model, search, queue, inbox = models(journal)
     inbox.import_paths(
         [photo(f"{i}.jpg", datetime(2026, 12, 8, 10 + i)) for i in range(2)]
@@ -198,7 +204,9 @@ def test_tables_of_the_found_entries_merge_by_columns(app, journal):
     assert len(tables.refs) == 1
 
 
-def test_the_queue_pauses_resumes_stops_and_retries(app, journal, photo):
+def test_the_queue_pauses_resumes_stops_and_retries(app, journal, photo, monkeypatch):
+    days = NewDays()
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: days)
     model, search, queue, inbox = models(journal)
     inbox.import_paths(
         [photo(f"{i}.jpg", datetime(2026, 12, 8, 10 + i)) for i in range(3)]
@@ -247,3 +255,94 @@ def test_drafts_of_every_date_on_a_photo_join_the_review(
     assert item.drafts[0] == entry_id and len(item.drafts) == 2
     assert review.entry.id == entry_id and review.count == 2
     assert entries.total == 2
+
+
+def test_a_long_list_is_read_as_it_scrolls_down(app, journal, monkeypatch):
+    """Hundreds of entries, every one of them reached: a page at a time, a day's
+    heading once though its entries come in two pages."""
+    monkeypatch.setattr(entries_module, "PAGE", 4)
+    model, search, queue, inbox = models(journal)
+    made = []
+    for day, count in ((date(2026, 12, 3), 3), (date(2026, 12, 2), 3)):
+        for n in range(count):
+            entry = journal.new_entry(f"{day} №{n}")
+            made.append(journal.save(replace(entry, date=day)).id)
+    entries = EntryListModel(model, search)
+
+    assert entries.total == 6 and len(entries.entry_ids()) == 4
+    assert entries.canFetchMore()
+    entries.fetchMore()
+    assert not entries.canFetchMore()
+    assert sorted(entries.entry_ids()) == sorted(made)
+    rows = [entries.row_at(entries.index(i)) for i in range(entries.rowCount())]
+    assert [r.label for r in rows if isinstance(r, DayRow)] == [
+        "3 декабря",
+        "2 декабря",
+    ]
+
+    model.touched(made[0])  # found again: the first page only
+    beyond = made[3]  # the first entry made of the older day: the list's last
+    assert len(entries.entry_ids()) == 4 and beyond not in entries.entry_ids()
+    assert entries.index_of(beyond).isValid()  # pages read on until it is found
+
+
+def test_pictures_used_longest_ago_go_once_they_take_too_much(app, journal, photo):
+    """A page to read is megabytes: kept for every entry looked at, they would fill
+    the memory. The newest stay; one let go is read again when asked for."""
+    model = JournalModel(journal)
+    one = 400 * 300 * 4  # bytes of a picture of these photos
+    thumbnails = Thumbnails(model, budget=2 * one)
+    paths = [photo(f"{n}.jpg", datetime(2026, 12, 8, 10, n)) for n in range(3)]
+    for path in paths:
+        assert thumbnails.image(path, 2048) is None
+        wait_until(lambda: thumbnails.image(path, 2048) is not None)
+
+    assert thumbnails.kept <= 2 * one
+    assert thumbnails.image(paths[0], 2048) is None  # gone: asked for again
+    wait_until(lambda: thumbnails.image(paths[0], 2048) is not None)
+    assert thumbnails.image(paths[2], 2048) is not None
+    thumbnails.wait()
+
+
+def test_a_reading_of_a_day_the_journal_has_joins_its_entry(app, journal, photo):
+    """Photos of one day sent twice: the second reading joins the first's entry, and
+    the queue leads to that entry."""
+    model, search, queue, inbox = models(journal)
+    entries = EntryListModel(model, search)
+    told = []
+    model.entries_changed.connect(told.append)
+    inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
+    first = inbox.digitize(inbox.items)
+    wait_until(lambda: queue.pending == 0)
+    inbox.import_paths([photo("b.jpg", datetime(2026, 12, 8, 12))])
+
+    second = inbox.digitize(inbox.items)
+    wait_until(lambda: queue.pending == 0)
+
+    (item,) = queue.items
+    assert item.entry_id == second and item.drafts == (first,)
+    assert item.shown == first
+    assert told[-1].changed == (first,) and told[-1].removed == (second,)
+    assert entries.entry_ids() == [first]
+    assert len(journal.entry(first).images) == 2
+
+
+def test_pages_of_its_day_joining_the_draft_under_review_are_kept(app, journal, photo):
+    """A person corrects today's draft while more photos of the day are read: they join
+    it, and saving the correction keeps them."""
+    model, search, queue, inbox = models(journal)
+    inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
+    first = inbox.digitize(inbox.items)
+    wait_until(lambda: queue.pending == 0)
+    review = ReviewModel(model, queue)
+    review.open_drafts(first)
+    review.edit(title="Правка")
+    inbox.import_paths([photo("b.jpg", datetime(2026, 12, 8, 12))])
+
+    inbox.digitize(inbox.items)
+    wait_until(lambda: queue.pending == 0)
+
+    assert review.entry.title == "Правка" and len(review.entry.images) == 2
+    review.save()
+    saved = journal.entry(first)
+    assert saved.title == "Правка" and len(saved.images) == 2

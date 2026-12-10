@@ -5,12 +5,12 @@ import csv
 import shutil
 import sys
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from PIL import Image
-from conftest import wait_until
+from conftest import NewDays, wait_until
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import (
     QDragEnterEvent,
@@ -43,6 +43,7 @@ from thzlab_core.domain.entry import Status
 from thzlab_gui import programs, settings
 from thzlab_gui.app import Application, chosen_journal, parse_args
 from thzlab_gui.main_window import MainWindow
+from thzlab_gui.models import entries as entries_module
 from thzlab_gui.models.bot import BotModel, BotState
 from thzlab_gui.models.entries import EntryRow
 from thzlab_gui.models.journal import JournalModel
@@ -116,7 +117,11 @@ def digitized(window, photo, count=2):
     wait_until(lambda: window.queue.pending == 0)
 
 
-def test_the_inbox_sends_every_photo_or_those_chosen(window, journal, photo):
+def test_the_inbox_sends_every_photo_or_those_chosen(
+    window, journal, photo, monkeypatch
+):
+    days = NewDays()  # photos of two days: else the second joins the first's entry
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: days)
     window.import_photos(
         [photo(f"p{i}.jpg", datetime(2026, 12, 8, 14, 30 + i)) for i in range(3)]
     )
@@ -767,10 +772,7 @@ def test_folders_and_files_dropped_on_an_entry_are_attached(
     assert not view.drop_hint.isHidden()
     assert view.drop_hint.text() == (
         "Отпустите: прикрепить к записи: IV_4K, report.pdf, 1_iv.csv"
-        "  ·  фото (1) — страницами записи или в инбокс"
-    )
-    monkeypatch.setattr(
-        entry_view, "photos_destination", lambda *a: entry_view.Destination.INBOX
+        "  ·  фото (1) — страницами в конец записи"
     )
     dropped(text, mime)
 
@@ -780,8 +782,9 @@ def test_folders_and_files_dropped_on_an_entry_are_attached(
         "report.pdf",
         "1_iv.csv",
     ]
-    wait_until(lambda: window.inbox.count == 1)  # the photo, as answered
-    assert window.screen is Screen.INBOX
+    journal = window.journal.journal
+    wait_until(lambda: journal.entry(entry.id).images == ("pages/p1.jpg",))
+    assert window.inbox.count == 0 and window.screen is Screen.ENTRIES
 
     # The original pages and the reports pass drops on to the entry as well
     window.entry_list.select(entry.id)
@@ -795,50 +798,49 @@ def test_folders_and_files_dropped_on_an_entry_are_attached(
         view.dragLeaveEvent(None)
 
 
-def test_photos_dropped_on_an_entry_go_where_a_person_says(window, photo, monkeypatch):
+def test_photos_dropped_on_an_entry_become_its_pages_never_the_inboxs(window, photo):
+    """No question where they go: the entry's last pages. While the model reads its
+    pages, photos are not taken (the entries it finds get their pages from it)."""
+    journal = window.journal.journal
     entry = window.journal.new_entry("IV", "## IV")
     window.entry_list.select(entry.id)
     view = window.entry_view
     page = photo("page.jpg", datetime(2026, 12, 8, 14, 30))
     text = view._text.viewport()
-    answers = [None, entry_view.Destination.INBOX]
-    asked = []
-    monkeypatch.setattr(
-        entry_view,
-        "photos_destination",
-        lambda *a: asked.append(a) or answers[len(asked) - 1],
-    )
 
     mime = dragged(text, [page])
+    assert view.drop_hint.text() == "Отпустите: фото (1) — страницами в конец записи"
+    dropped(text, mime)
+    assert journal.entry(entry.id).images == ()  # added once the drop is over
+    wait_until(lambda: journal.entry(entry.id).images == ("pages/p1.jpg",))
+    assert window.inbox.count == 0 and window.screen is Screen.ENTRIES
+    assert view._original.pages == [journal.page_path(entry.id, "pages/p1.jpg")]
+
+    view._waiting = lambda entry_id: True
+    other = photo("other.jpg", datetime(2026, 12, 8, 15, 0), color=(1, 2, 3))
+    mime = dragged(text, [other])
     assert view.drop_hint.text() == (
-        "Отпустите: фото (1) — страницами записи или в инбокс"
+        "Отпустите: фото (1) — нельзя, пока модель читает страницы"
     )
     dropped(text, mime)
-    assert asked == []  # asked once the drop is over
-    wait_until(lambda: len(asked) == 1)  # nowhere
+    QApplication.processEvents()
+    assert journal.entry(entry.id).images == ("pages/p1.jpg",)
     assert window.inbox.count == 0
-    dropped(text, dragged(text, [page]))
-    wait_until(lambda: len(asked) == 2)
-
-    assert window.inbox.count == 1
-    current = window.journal.journal.entry(entry.id)
-    assert current.attachments == () and current.images == ()
 
 
-def test_photos_dropped_on_an_entry_become_its_pages_read_again(
+def test_pages_dropped_on_an_entry_are_read_when_a_person_asks(
     window, journal, photo, monkeypatch
 ):
-    """A page photographed later joins the entry, which is read again over all its
-    pages; a date beginning on the new page becomes a draft of its own."""
+    """A page photographed later joins the entry as it is, its text kept; read again
+    when a person asks, over all its pages, a date beginning on the new page becomes a
+    draft of its own."""
     digitized(window, photo, count=1)
     (draft,) = window.entries.entry_ids()
     window.show_screen(Screen.ENTRIES)
     window.entry_list.select(draft)
     view = window.entry_view
+    body = journal.entry(draft).body
     later = photo("later.jpg", datetime(2026, 12, 9, 10, 0))
-    monkeypatch.setattr(
-        entry_view, "photos_destination", lambda *a: entry_view.Destination.PAGES
-    )
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
     shown = []
     monkeypatch.setattr(
@@ -846,11 +848,15 @@ def test_photos_dropped_on_an_entry_become_its_pages_read_again(
     )
 
     dropped(view._text.viewport(), dragged(view._text.viewport(), [later]))
-    wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
+    wait_until(lambda: len(journal.entry(draft).images) == 2)
 
     entry = journal.entry(draft)
-    assert entry.images == ("pages/p1.jpg", "pages/p2.jpg")
-    assert window.inbox.count == 0
+    assert entry.images == ("pages/p1.jpg", "pages/p2.jpg") and entry.body == body
+    assert window.inbox.count == 0 and window.queue.pending == 0
+    assert window.screen is Screen.ENTRIES and shown == []
+
+    view.redigitize_requested.emit(draft)
+    wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
     assert window.screen is Screen.REVIEW and window.review.entry.id == draft
     assert len(shown) == 1  # the proposal over both pages
     assert window.review.count == 2  # the new date's draft joined the review
@@ -861,6 +867,8 @@ def test_photos_dropped_on_an_entry_become_its_pages_read_again(
 def test_a_draft_with_no_date_joins_the_entry_it_goes_on_from(
     window, journal, photo, monkeypatch
 ):
+    days = NewDays()  # the part read on a day of its own: else it joins at once
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: days)
     whole = journal.create_entry(
         journal.add_to_inbox([photo("a.jpg", datetime(2026, 12, 8, 14, 30))])
     )
@@ -1029,9 +1037,8 @@ def test_the_pages_of_an_entry_are_taken_out_and_added(
     monkeypatch.setattr(
         entry_view, "choose_pages", lambda parent, items, thumbs: [items[0].path, later]
     )
-    monkeypatch.setattr(review_view.ProposalDialog, "exec", lambda dialog: 0)
+    body = journal.entry(entry_id).body
     viewer._add.click()
-    wait_until(lambda: window.queue.pending == 0)
 
     # In the order taken: the photo back from the inbox, then the later one
     assert journal.entry(entry_id).images == (
@@ -1040,11 +1047,79 @@ def test_the_pages_of_an_entry_are_taken_out_and_added(
         "pages/p4.jpg",
     )
     assert journal.inbox() == [] and later.is_file()
-    assert window.screen is Screen.REVIEW  # an entry read already is read again
+    # The text as it was: the model reads the pages when a person asks
+    assert journal.entry(entry_id).body == body
+    assert window.screen is Screen.ENTRIES and window.queue.pending == 0
 
     journal.save(replace(journal.entry(entry_id), status=Status.DIGITIZING))
     window.entry_view.show_entry(entry_id)
     assert viewer._remove.isHidden() and viewer._add.isHidden()
+
+
+def tool(viewer, tip: str) -> QToolButton:
+    (button,) = [b for b in viewer.findChildren(QToolButton) if b.toolTip() == tip]
+    return button
+
+
+def test_a_page_turned_in_the_entry_stays_turned(window, journal, photo):
+    """Turned to read it, a page is kept so: in both views of the entry, the next time
+    it opens, on its card in the list."""
+    digitized(window, photo)
+    (entry_id,) = window.entries.entry_ids()
+    window.show_screen(Screen.ENTRIES)
+    window.entry_list.select(entry_id)
+    view = window.entry_view
+    original, side = view._original, view._side_original
+    original.show_page(1)
+
+    tool(original, "Повернуть вправо").click()
+
+    assert journal.entry(entry_id).rotation("pages/p2.jpg") == 90
+    assert original.viewer.rotation == 90 and original.current == 1
+    assert side.rotations == [0, 90]
+    original.show_page(0)
+    assert original.viewer.rotation == 0
+    tool(original, "Повернуть влево").click()
+    assert journal.summary(entry_id).rotation == 270  # the card's picture
+    view.show_entry(None)
+    view.show_entry(entry_id)
+    assert original.rotations == [270, 90]
+    original.show_page(1)
+    assert original.viewer.rotation == 90
+
+
+def test_a_page_turned_on_review_keeps_what_a_person_changed(window, journal, photo):
+    digitized(window, photo, count=1)
+    window.sidebar.open_place("review")
+    review = window.review_view
+    entry_id = review.model.entry.id
+    review.model.edit(title="Правка")
+
+    tool(review.pages, "Повернуть вправо").click()
+
+    assert journal.entry(entry_id).rotation("pages/p1.jpg") == 90
+    assert review.model.entry.title == "Правка" and review.model.dirty
+    assert review.model.entry.rotation("pages/p1.jpg") == 90
+    assert review.pages.viewer.rotation == 90
+
+
+def test_old_entries_are_reached_by_scrolling_down(window, journal, monkeypatch):
+    """A journal of hundreds of entries: the list reads them on as it is scrolled."""
+    monkeypatch.setattr(entries_module, "PAGE", 5)
+    for n in range(40):
+        entry = journal.new_entry(f"Запись {n}")
+        journal.save(replace(entry, date=date(2025, 1, 1) + timedelta(days=n)))
+    window.journal.sync()
+    window.entries.refresh()
+    assert len(window.entries.entry_ids()) < 40
+    bar = window.entry_list.view.verticalScrollBar()
+
+    def scrolled_to_the_end() -> bool:
+        bar.setValue(bar.maximum())
+        return not window.entries.canFetchMore()
+
+    wait_until(scrolled_to_the_end)
+    assert len(set(window.entries.entry_ids())) == 40
 
 
 def test_photos_to_add_are_chosen_from_the_inbox_or_from_disk(

@@ -1,5 +1,8 @@
 """The list of entries a search finds: days with their entries when it has no words, the
-best matches with the piece of text where they matched when it has."""
+best matches with the piece of text where they matched when it has.
+
+It is read a page at a time as the view scrolls down to its end (`fetchMore`): a journal
+of years has thousands of entries, and a search is typed a letter at a time."""
 
 from __future__ import annotations
 
@@ -28,6 +31,7 @@ MONTHS = (
     "декабря",
 )
 ROW = Qt.UserRole + 1
+PAGE = 100  # entries read at a time
 
 
 @dataclass(frozen=True)
@@ -72,17 +76,19 @@ class EntryListModel(QAbstractListModel):
         self._journal = journal
         self._search = search
         self._rows: list[DayRow | EntryRow] = []
-        self.total = 0
+        self._query = search.query()
+        self._read = 0  # entries read of those the search finds
+        self.total = 0  # entries the search finds
         search.changed.connect(self.refresh)
         journal.entries_changed.connect(self.refresh)
         self.refresh()
 
     def refresh(self) -> None:
-        query = self._search.query()
-        hits = self._journal.journal.search(query)
         self.beginResetModel()
-        self._rows = self._grouped(hits) if not query.has_text else self._ranked(hits)
-        self.total = len(hits)
+        self._query = self._search.query()
+        self.total = self._journal.journal.count(self._query)
+        self._rows, self._read = [], 0
+        self._rows += self._rows_of(self._next_page())
         self.endResetModel()
         self.refreshed.emit()
 
@@ -90,6 +96,22 @@ class EntryListModel(QAbstractListModel):
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:
         return 0 if parent.isValid() else len(self._rows)
+
+    def canFetchMore(self, parent: QModelIndex = QModelIndex()) -> bool:
+        return not parent.isValid() and self._read < self.total
+
+    def fetchMore(self, parent: QModelIndex = QModelIndex()) -> None:
+        if not self.canFetchMore(parent):
+            return
+        rows = self._rows_of(self._next_page())
+        if not rows:  # fewer entries than counted: one was removed meanwhile
+            self.total = self._read
+            return
+        self.beginInsertRows(
+            QModelIndex(), len(self._rows), len(self._rows) + len(rows) - 1
+        )
+        self._rows += rows
+        self.endInsertRows()
 
     def data(self, index: QModelIndex, role: int = Qt.DisplayRole):
         if not index.isValid():
@@ -115,10 +137,17 @@ class EntryListModel(QAbstractListModel):
         return row.entry if isinstance(row, EntryRow) else None
 
     def index_of(self, entry_id: str) -> QModelIndex:
-        for i, row in enumerate(self._rows):
-            if isinstance(row, EntryRow) and row.entry.id == entry_id:
-                return self.index(i)
-        return QModelIndex()
+        """Where the entry is in the list; pages are read on until it is found."""
+        start = 0
+        while True:
+            for i in range(start, len(self._rows)):
+                row = self._rows[i]
+                if isinstance(row, EntryRow) and row.entry.id == entry_id:
+                    return self.index(i)
+            if not self.canFetchMore():
+                return QModelIndex()
+            start = len(self._rows)
+            self.fetchMore()
 
     def first_entry(self) -> QModelIndex:
         for i, row in enumerate(self._rows):
@@ -127,23 +156,31 @@ class EntryListModel(QAbstractListModel):
         return QModelIndex()
 
     def entry_ids(self) -> list[str]:
+        """The entries read so far, in the list's order."""
         return [r.entry.id for r in self._rows if isinstance(r, EntryRow)]
 
     # Inside
 
-    @staticmethod
-    def _ranked(hits: list[Hit]) -> list[DayRow | EntryRow]:
-        return [EntryRow(hit.entry, hit.snippet, hit.marks) for hit in hits]
+    def _next_page(self) -> list[Hit]:
+        hits = self._journal.journal.search(self._query, PAGE, self._read)
+        self._read += len(hits)
+        return hits
 
-    @staticmethod
-    def _grouped(hits: list[Hit]) -> list[DayRow | EntryRow]:
+    def _rows_of(self, hits: list[Hit]) -> list[DayRow | EntryRow]:
+        """Rows of entries read after those listed: by day with headings when the
+        search has no words (a day's heading only where its first entry is), else by
+        relevance with the text where they matched."""
+        if self._query.has_text:
+            return [EntryRow(hit.entry, hit.snippet, hit.marks) for hit in hits]
         today = QDate.currentDate().toPython()
+        last = next(
+            (r.entry.day for r in reversed(self._rows) if isinstance(r, EntryRow)), None
+        )
         rows: list[DayRow | EntryRow] = []
-        current = None
         for hit in hits:
             day = hit.entry.day
-            if day != current:
+            if day != last:
                 rows.append(DayRow(day_label(day, today)))
-                current = day
+                last = day
             rows.append(EntryRow(hit.entry, "", ()))
         return rows

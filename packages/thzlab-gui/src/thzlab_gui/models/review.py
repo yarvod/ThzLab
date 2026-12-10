@@ -34,7 +34,7 @@ class ReviewModel(QObject):
     redigitize_failed = Signal(str)
     finished = Signal()  # nothing is left to review
     counted = Signal()  # drafts came while reviewing: the count changed
-    pages_changed = Signal()  # the entry's pages were moved or added
+    pages_changed = Signal()  # the entry's pages were moved, turned or added
 
     def __init__(
         self,
@@ -205,11 +205,16 @@ class ReviewModel(QObject):
     def move_page(self, index: int, to: int) -> None:
         """The page at `index` moved to `to`: kept at once, as the pages are."""
         if self.entry is not None:
-            self._pages_now(self._journal.move_page(self.entry.id, index, to).images)
+            self._pages_now(self._journal.move_page(self.entry.id, index, to))
 
     def order_pages(self, images: Sequence[str]) -> None:
         if self.entry is not None:
-            self._pages_now(self._journal.order_pages(self.entry.id, images).images)
+            self._pages_now(self._journal.order_pages(self.entry.id, images))
+
+    def rotate_page(self, index: int, degrees: int) -> None:
+        """The page at `index` turned to `degrees` clockwise: kept at once."""
+        if self.entry is not None:
+            self._pages_now(self._journal.rotate_page(self.entry.id, index, degrees))
 
     def remove_page(self, index: int) -> bool:
         """The page at `index` out of the entry, kept at once (the text stays until the
@@ -217,7 +222,7 @@ class ReviewModel(QObject):
         if self.entry is None:
             return False
         back = self._journal.remove_page(self.entry.id, index)
-        self._pages_now(self._journal.journal.entry(self.entry.id).images)
+        self._pages_now(self._journal.journal.entry(self.entry.id))
         return back
 
     def inbox(self) -> list[InboxItem]:
@@ -231,7 +236,7 @@ class ReviewModel(QObject):
             return 0
         added = self._journal.add_pages(self.entry.id, paths)
         if added:
-            self._pages_now(self._journal.journal.entry(self.entry.id).images)
+            self._pages_now(self._journal.journal.entry(self.entry.id))
             self.redigitize()
         return added
 
@@ -249,6 +254,22 @@ class ReviewModel(QObject):
         self._order.insert(place, into)
         self._load(into)
         self.redigitize()
+
+    def changed_elsewhere(self, entry_id: str) -> None:
+        """An entry written apart from the review (a reading joined pages of its day to
+        it, here or in the bot): the one under review is taken as saved, whole when a
+        person changed nothing, else its pages, so that saving it keeps them (the text
+        saved meanwhile stays in its history)."""
+        if self.entry is None or entry_id != self.entry.id:
+            return
+        try:
+            saved = self._journal.journal.entry(entry_id)
+        except EntryNotFound:
+            return  # it went into another entry; what is under review stays
+        if self.dirty:
+            self._pages_now(saved)
+        else:
+            self._load(entry_id)
 
     def redigitize(self, provider: str | None = None, hint: str = "") -> None:
         if self.entry is not None:
@@ -269,10 +290,12 @@ class ReviewModel(QObject):
         self._known = frozenset(self._journal.journal.known_tags())
         self.opened.emit()
 
-    def _pages_now(self, images: tuple[str, ...]) -> None:
-        """The pages as saved; what a person changed besides stays as it is."""
-        self.original = replace(self.original, images=images)
-        self.entry = replace(self.entry, images=images)
+    def _pages_now(self, saved: Entry) -> None:
+        """The pages as saved, and how they are turned; what a person changed besides
+        stays as it is."""
+        pages = {"images": saved.images, "rotations": saved.rotations}
+        self.original = replace(self.original, **pages)
+        self.entry = replace(self.entry, **pages)
         self.pages_changed.emit()
 
     def _next_after(self, entry_id: str) -> None:
@@ -289,7 +312,8 @@ class ReviewModel(QObject):
 
     def _draft_came(self, entry_id: str) -> None:
         """A draft the model made while drafts are reviewed joins them; with none left
-        on the screen, it opens."""
+        on the screen, it opens. The one under review may be such a draft again."""
+        self.changed_elsewhere(entry_id)
         if not self._drafts or entry_id in self._order:
             return
         self._order.append(entry_id)

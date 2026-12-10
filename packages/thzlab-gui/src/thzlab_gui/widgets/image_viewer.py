@@ -1,7 +1,7 @@
 """Photographed pages to read: zoom with the wheel around the cursor, drag to move,
-Fit, 1:1, turn by a quarter, a strip of the pages to go from one to another, and
-(where a person edits the pages) the page shown moved earlier or later or taken out,
-and photos added."""
+Fit, 1:1, turn by a quarter (each page as it was last turned), a strip of the pages to
+go from one to another, and (where a person edits the pages) the page shown moved
+earlier or later or taken out, and photos added."""
 
 from __future__ import annotations
 
@@ -29,6 +29,13 @@ ZOOM_STEP = 1.25
 ZOOM_MIN = 0.05
 ZOOM_MAX = 8.0
 STRIP_ICON = 64
+
+
+def upright(image: QImage | None, rotation: int) -> QImage | None:
+    """The picture turned by `rotation` degrees clockwise, as a person reads the page."""
+    if image is None or not rotation % 360:
+        return image
+    return image.transformed(QTransform().rotate(rotation))
 
 
 class ImageViewer(QGraphicsView):
@@ -60,11 +67,20 @@ class ImageViewer(QGraphicsView):
             else abs(self.transform().m12())
         )
 
-    def set_image(self, image: QImage | None) -> None:
+    @property
+    def rotation(self) -> int:
+        return self._rotation
+
+    def set_image(self, image: QImage | None, rotation: int = 0) -> None:
+        """A picture turned by `rotation` degrees clockwise, fitted to the view."""
         self._item.setPixmap(QPixmap.fromImage(image) if image else QPixmap())
         self._scene.setSceneRect(self._item.boundingRect())
-        self._rotation = 0
+        self._rotation = rotation % 360
         self.fit()
+
+    def set_rotation(self, degrees: int) -> None:
+        """The picture turned to `degrees` clockwise, the zoom kept."""
+        self.rotate_by(degrees - self._rotation)
 
     def has_image(self) -> bool:
         return not self._item.pixmap().isNull()
@@ -121,6 +137,9 @@ class PageViewer(QWidget):
     moved = Signal(int, int)
     removed = Signal(int)  # the page shown, to be taken out of the entry
     add_requested = Signal()
+    # A person turned a page (its index, degrees clockwise from as photographed): the
+    # owner keeps it, so that the page is shown so the next time
+    rotated = Signal(int, int)
 
     def __init__(
         self,
@@ -132,6 +151,7 @@ class PageViewer(QWidget):
         self._picture = picture
         self._page_size = page_size
         self._pages: list = []
+        self._rotations: list[int] = []  # each page's, degrees clockwise
         self._current = 0
         self._editable = False
         self.viewer = ImageViewer()
@@ -158,8 +178,8 @@ class PageViewer(QWidget):
         tools = QHBoxLayout()
         tools.setContentsMargins(6, 4, 6, 4)
         for name, tip, slot in (
-            ("rotate-left", "Повернуть влево", lambda: self.viewer.rotate_by(-90)),
-            ("rotate-right", "Повернуть вправо", lambda: self.viewer.rotate_by(90)),
+            ("rotate-left", "Повернуть влево", lambda: self._turn(-90)),
+            ("rotate-right", "Повернуть вправо", lambda: self._turn(90)),
             ("magnify-minus-outline", "Меньше", lambda: self.viewer.zoom_by(0.8)),
         ):
             tools.addWidget(_tool(name, tip, slot))
@@ -227,11 +247,22 @@ class PageViewer(QWidget):
         self._editable = editable
         self._show_moves()
 
-    def set_pages(self, pages: Sequence) -> None:
-        """Show these pages; the page shown stays shown when it is among them, and when
-        it was taken out, the one after it."""
+    @property
+    def rotations(self) -> list[int]:
+        return list(self._rotations)
+
+    def set_pages(self, pages: Sequence, rotations: Sequence[int] = ()) -> None:
+        """Show these pages, each turned by its rotation (degrees clockwise; none: as
+        photographed); the page shown stays shown when it is among them, and when it was
+        taken out, the one after it."""
         pages = list(pages)
+        rotations = list(rotations) or [0] * len(pages)
         if pages == self._pages:
+            if rotations != self._rotations:
+                self._rotations = rotations
+                self._refresh_strip()
+                if 0 <= self._current < len(pages):
+                    self.viewer.set_rotation(rotations[self._current])
             return
         before, place = self._pages, self._current
         shown = before[place] if 0 <= place < len(before) else None
@@ -242,6 +273,7 @@ class PageViewer(QWidget):
         else:
             index = 0 if pages else -1
         self._pages = pages
+        self._rotations = rotations
         self._strip.blockSignals(True)
         self._strip.clear()
         for i, page in enumerate(pages):
@@ -266,7 +298,9 @@ class PageViewer(QWidget):
             return
         self._strip.setCurrentRow(index)
         self._page_label.setText(f"страница {index + 1} из {len(self._pages)}")
-        self.viewer.set_image(self._picture(self._pages[index], self._page_size))
+        self.viewer.set_image(
+            self._picture(self._pages[index], self._page_size), self._rotations[index]
+        )
         self._show_moves()
 
     def picture_ready(self, key) -> None:
@@ -274,7 +308,9 @@ class PageViewer(QWidget):
         path, size = key
         if size == self._page_size and 0 <= self._current < len(self._pages):
             if self._pages[self._current] == path:
-                self.viewer.set_image(self._picture(path, size))
+                self.viewer.set_image(
+                    self._picture(path, size), self._rotations[self._current]
+                )
         if size == STRIP_ICON:
             self._refresh_strip()
 
@@ -282,7 +318,18 @@ class PageViewer(QWidget):
         for i, page in enumerate(self._pages):
             image = self._picture(page, STRIP_ICON) if len(self._pages) > 1 else None
             if image is not None:
-                self._strip.item(i).setIcon(QIcon(QPixmap.fromImage(image)))
+                turned = upright(image, self._rotations[i])
+                self._strip.item(i).setIcon(QIcon(QPixmap.fromImage(turned)))
+
+    def _turn(self, degrees: int) -> None:
+        """The page shown turned by `degrees` more, and told to be kept so."""
+        index = self._current
+        if not 0 <= index < len(self._pages):
+            return
+        self._rotations[index] = (self._rotations[index] + degrees) % 360
+        self.viewer.set_rotation(self._rotations[index])
+        self._refresh_strip()
+        self.rotated.emit(index, self._rotations[index])
 
     def _move(self, step: int) -> None:
         to = self._current + step

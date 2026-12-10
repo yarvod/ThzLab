@@ -20,6 +20,7 @@ ENTRY = Entry(
     tags=("sis", "iv"),
     attachments=("~/data/2026-12-08", "reports/iv.pdf"),
     images=("pages/p1.jpg", "pages/p2.jpg"),
+    rotations=(("pages/p2.jpg", 270),),
     summary="Сняли IV при 4.2 K: щель 2.8 мВ.\nВторая строка.",
     body="## IV\n\n| Vb, mV | I, uA |\n|---|---|\n| 2,8 | ⟦?41⟧ |\n",
 )
@@ -31,6 +32,7 @@ def test_front_matter_in_its_order_and_back():
     assert keys == list(FIELDS)
     assert "created: 2026-12-08T14:32:10+03:00" in text
     assert "tags: [sis, iv]" in text
+    assert "rotations: {pages/p2.jpg: 270}" in text
     assert text.endswith("---\n\n" + ENTRY.body)
     assert parse_entry(ENTRY.id, text, NOW) == ENTRY
 
@@ -54,6 +56,8 @@ def test_a_hand_written_file_without_front_matter():
         "---\n- a list\n---\n",
         "---\nstatus: lost\n---\n",
         "---\ntitle: x\n",
+        "---\nimages: [p.jpg]\nrotations: {p.jpg: 45}\n---\n",
+        "---\nrotations: [p.jpg]\n---\n",
     ],
 )
 def test_broken_front_matter_is_named(text):
@@ -96,3 +100,17 @@ def test_pages_numbered_on_and_trash(tmp_path):
     assert (tmp_path / ".trash" / "entries" / "e" / "pages" / "p1.jpg").exists()
     with pytest.raises(EntryNotFound):
         store.read("e")
+
+
+def test_rotations_are_of_the_entrys_own_pages_only():
+    entry = Entry(
+        id="x",
+        created=NOW,
+        updated=NOW,
+        images=("pages/p1.jpg", "pages/p2.jpg"),
+        rotations=(("pages/p2.jpg", -90), ("pages/p9.jpg", 90), ("pages/p1.jpg", 360)),
+    )
+    assert entry.rotations == (("pages/p2.jpg", 270),)
+    assert parse_entry("x", render_entry(entry), NOW) == entry
+    plain = Entry(id="x", created=NOW, updated=NOW)
+    assert "rotations: {}" in render_entry(plain)

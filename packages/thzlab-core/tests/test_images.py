@@ -51,6 +51,14 @@ def test_thumbnails_and_model_pictures_are_turned_and_shrunk(tmp_path, photo):
         assert picture.format == "JPEG"
 
 
+def test_the_model_gets_a_page_as_a_person_turned_it(tmp_path, photo):
+    images = PillowImages(tmp_path / "cache")
+    path = photo("a.jpg", size=(300, 100), orientation=6)  # held turned by 90°
+    for rotation, size in ((0, (100, 300)), (90, (300, 100)), (180, (100, 300))):
+        with Image.open(io.BytesIO(images.for_model(path, rotation))) as picture:
+            assert picture.size == size
+
+
 def test_heic_photos(tmp_path):
     path = tmp_path / "IMG_1.HEIC"
     Image.new("RGB", (50, 40), (10, 200, 10)).save(path, "HEIF")

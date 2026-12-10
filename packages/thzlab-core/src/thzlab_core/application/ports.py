@@ -158,8 +158,9 @@ class Images(Protocol):
     def thumbnail(self, path: Path, size: int) -> Path:
         """A JPEG no larger than `size` on its long side, turned as the photo was held."""
 
-    def for_model(self, path: Path) -> bytes:
-        """The photo as the model gets it: a JPEG, turned, not too large. Raises ImageError."""
+    def for_model(self, path: Path, rotation: int = 0) -> bytes:
+        """The photo as the model gets it: a JPEG, turned as it was held and then by
+        `rotation` degrees clockwise, not too large. Raises ImageError."""
 
 
 class Digitizer(Protocol):

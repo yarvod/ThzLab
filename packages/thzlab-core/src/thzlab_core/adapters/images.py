@@ -30,6 +30,12 @@ _EXIF_IFD = 0x8769
 _DATETIME_ORIGINAL = 36867
 _DATETIME = 306
 _EXIF_TIME = "%Y:%m:%d %H:%M:%S"
+# Degrees clockwise → Pillow's transpose (its rotations go counter-clockwise)
+_CLOCKWISE = {
+    90: Image.Transpose.ROTATE_270,
+    180: Image.Transpose.ROTATE_180,
+    270: Image.Transpose.ROTATE_90,
+}
 
 
 def is_image(path: Path) -> bool:
@@ -93,21 +99,28 @@ class PillowImages:
             write_atomic(target, self._jpeg(path, size, THUMBNAIL_QUALITY))
         return target
 
-    def for_model(self, path: Path) -> bytes:
-        return self._jpeg(path, MODEL_SIDE, MODEL_QUALITY)
+    def for_model(self, path: Path, rotation: int = 0) -> bytes:
+        return self._jpeg(path, MODEL_SIDE, MODEL_QUALITY, rotation)
 
-    def _jpeg(self, path: Path, side: int, quality: int) -> bytes:
-        """The photo turned as it was held, shrunk to `side` on its long side, as JPEG."""
-        image = self._open(path)
+    def _jpeg(self, path: Path, side: int, quality: int, rotation: int = 0) -> bytes:
+        """The photo turned as it was held and then by `rotation` degrees clockwise,
+        shrunk to `side` on its long side, as JPEG."""
+        image = self._open(path, side)
         image.thumbnail((side, side))
+        if rotation % 360:
+            image = image.transpose(_CLOCKWISE[rotation % 360])
         out = io.BytesIO()
         image.save(out, "JPEG", quality=quality)
         return out.getvalue()
 
-    def _open(self, path: Path) -> Image.Image:
-        """The photo turned as it was held (EXIF orientation), in RGB."""
+    def _open(self, path: Path, side: int) -> Image.Image:
+        """The photo turned as it was held (EXIF orientation), in RGB. A JPEG is decoded
+        at a fraction of its size where that still leaves twice `side` (`draft`, as
+        Pillow's own `thumbnail` does): a phone's photo decoded whole takes tens of
+        megabytes, and a thumbnail needs a small part of it."""
         try:
             with Image.open(path) as image:
+                image.draft("RGB", (2 * side, 2 * side))
                 return ImageOps.exif_transpose(image).convert("RGB")
         except (OSError, Image.DecompressionBombError) as error:
             raise ImageError(f"cannot open {path.name}: {error}") from error

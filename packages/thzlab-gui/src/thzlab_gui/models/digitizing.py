@@ -54,6 +54,12 @@ class QueueItem:
     def pending(self) -> bool:
         return self.state in (State.WAITING, State.READING)
 
+    @property
+    def shown(self) -> str:
+        """The entry a person opens for it: the first draft it came to (the entry of
+        its day it may have joined), else the entry itself."""
+        return self.drafts[0] if self.drafts else self.entry_id
+
 
 @dataclass(frozen=True)
 class _Propose:
@@ -224,8 +230,7 @@ class DigitizeQueue(QObject):
                 item.seconds,
                 ", ".join(item.drafts),
             )
-            self._journal.touched(item.entry_id)
-            self._journal.made(*item.drafts[1:])
+            self._journal.digitized(item.entry_id, item.drafts)
             for draft in drafts:
                 self.digitized.emit(draft.id)
         self._changed()
@@ -238,7 +243,7 @@ class DigitizeQueue(QObject):
         else:
             proposal: Proposal = outcome.result
             made = tuple(draft.id for draft in proposal.drafts)
-            self._journal.made(*made)
+            self._journal.touched(*made)  # new, or entries of their days they joined
             for draft_id in made:  # dates new on pages added later
                 self.digitized.emit(draft_id)
             self.proposed.emit(entry_id, proposal.entry)

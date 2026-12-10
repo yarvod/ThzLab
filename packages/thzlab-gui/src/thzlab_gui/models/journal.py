@@ -66,10 +66,12 @@ class JournalModel(QObject):
         self.sync()
         self.touched(*entry_ids)
 
-    def made(self, *entry_ids: str) -> None:
-        """Entries a worker of this window made (more entries found on the photos)."""
-        if entry_ids:
-            self.entries_changed.emit(Changes(added=tuple(entry_ids)))
+    def digitized(self, entry_id: str, drafts: Sequence[str]) -> None:
+        """An entry a worker of this window read, and the drafts it came to: itself, or
+        the entry of its day it joined (then it is gone); entries made of its photos,
+        or those of their days they joined."""
+        gone = () if entry_id in drafts else (entry_id,)
+        self.entries_changed.emit(Changes(changed=tuple(drafts), removed=gone))
 
     # Writes of the window
 
@@ -112,6 +114,13 @@ class JournalModel(QObject):
         ordered = self.journal.order_pages(entry_id, images)
         self.entries_changed.emit(Changes(changed=(entry_id,)))
         return ordered
+
+    def rotate_page(self, entry_id: str, index: int, degrees: int) -> Entry:
+        """The entry's page at `index` turned to `degrees` clockwise."""
+        image = self.journal.entry(entry_id).images[index]
+        turned = self.journal.rotate_page(entry_id, image, degrees)
+        self.entries_changed.emit(Changes(changed=(entry_id,)))
+        return turned
 
     def move_page(self, entry_id: str, index: int, to: int) -> Entry:
         """The entry's page at `index` moved to `to`, the others kept in order."""

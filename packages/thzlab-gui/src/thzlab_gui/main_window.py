@@ -215,17 +215,19 @@ class MainWindow(QMainWindow):
         return added
 
     def add_pages(self, entry_id: str, paths: list[Path]) -> int:
-        """Photos as the entry's last pages; an entry read already is read again over
-        all of them, its proposal shown on the review."""
+        """Photos as the entry's last pages, the text as it was: the model reads them
+        when a person asks («Распознать заново»)."""
         added = self.journal.add_pages(entry_id, paths)
         if not added:
             self.statusBar().showMessage(
                 "У записи уже есть эти фото", STATUS_MESSAGE_MS
             )
             return 0
-        self.statusBar().showMessage(f"Страниц добавлено: {added}", STATUS_MESSAGE_MS)
-        if not self.journal.journal.entry(entry_id).status.unread:
-            self._redigitize(entry_id)
+        self.statusBar().showMessage(
+            f"Страниц добавлено: {added}. Текст прежний — «Распознать заново» в меню "
+            "записи прочтёт все страницы",
+            STATUS_MESSAGE_MS,
+        )
         return added
 
     def choose_photos(self) -> None:
@@ -466,6 +468,8 @@ class MainWindow(QMainWindow):
             message = f"Бот: фото от @{event.sender} не прочитаны — {event.error}"
         else:
             self.journal.written_elsewhere(*event.drafts)
+            for draft in event.drafts:  # one may be the entry under review, joined
+                self.review.changed_elsewhere(draft)
             message = f"Бот: от @{event.sender} черновиков {len(event.drafts)}"
         self.statusBar().showMessage(message, STATUS_MESSAGE_MS)
 
@@ -532,7 +536,6 @@ class MainWindow(QMainWindow):
         self.entry_view.redigitize_requested.connect(self._redigitize)
         self.entry_view.delete_requested.connect(self.delete_entry)
         self.entry_view.attempts_requested.connect(self.show_attempts)
-        self.entry_view.photos_dropped.connect(self.import_photos)
         self.entry_view.pages_dropped.connect(self.add_pages)
         self.entry_view.page_removed.connect(self._page_removed)
         self.review_view.page_removed.connect(self._page_removed)

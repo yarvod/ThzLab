@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import enum
 import re
-from dataclasses import dataclass
-import datetime as dt
+from dataclasses import dataclass, replace
 
 from thzlab_core.domain import markdown
 
@@ -37,13 +37,37 @@ class Entry:
     tags: tuple[str, ...] = ()
     attachments: tuple[str, ...] = ()  # folders and files, as `Attachments` spells them
     images: tuple[str, ...] = ()  # the original pages, relative to the entry's folder
+    # Pages a person turned to read them upright: (page, degrees clockwise), of its own
+    # pages only, in their order; a page not turned is not here
+    rotations: tuple[tuple[str, int], ...] = ()
     summary: str = ""
     body: str = ""
+
+    def __post_init__(self) -> None:
+        turned = dict(self.rotations)
+        for image, degrees in turned.items():
+            if degrees % 90:
+                raise ValueError(f"{image} is turned by {degrees}°, not by quarters")
+        kept = tuple(
+            (image, turned[image] % 360)
+            for image in self.images
+            if turned.get(image, 0) % 360
+        )
+        object.__setattr__(self, "rotations", kept)
 
     @property
     def day(self) -> dt.date:
         """The day the entry belongs to: the page's date, else the day it was made."""
         return self.date or self.created.date()
+
+    def rotation(self, image: str) -> int:
+        """Degrees clockwise the page is turned by to read it upright: 0, 90, 180, 270."""
+        return dict(self.rotations).get(image, 0)
+
+    def rotated(self, image: str, degrees: int) -> Entry:
+        """The entry with its page turned by `degrees` clockwise from as photographed."""
+        turned = {**dict(self.rotations), image: degrees}
+        return replace(self, rotations=tuple(turned.items()))
 
     @property
     def tables(self) -> tuple[markdown.Table, ...]:
@@ -72,6 +96,7 @@ class EntrySummary:
     summary: str
     first_line: str
     image: str | None  # the first original page, relative to the entry's folder
+    rotation: int  # degrees clockwise that page is turned by to read it upright
     tables: int
     diagrams: int
     doubts: int
@@ -93,6 +118,7 @@ def summarize(entry: Entry) -> EntrySummary:
         summary=entry.summary,
         first_line=markdown.first_line(entry.body),
         image=entry.images[0] if entry.images else None,
+        rotation=entry.rotation(entry.images[0]) if entry.images else 0,
         tables=len(entry.tables),
         diagrams=len(entry.diagrams),
         doubts=len(entry.doubts),

@@ -3,12 +3,12 @@ attached to it, then its text as a document, its original pages, both side by si
 its reports.
 
 Folders and files dropped on it are attached; photos among them become its last pages
-(it is read again over all of them) or go to the inbox, as a person answers.
+(the model reads them when a person asks: «Распознать заново»). A page turned to read it
+stays turned.
 """
 
 from __future__ import annotations
 
-import enum
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
-    QMessageBox,
     QPushButton,
     QSplitter,
     QStackedWidget,
@@ -78,15 +77,9 @@ def banner_for(entry: Entry, waiting: bool) -> Banner | None:
     return BANNERS.get(entry.status)
 
 
-class Destination(enum.Enum):
-    """Where photos dropped on an entry go."""
-
-    PAGES = "pages"  # its last pages
-    INBOX = "inbox"
-
-
-def drop_hint(photos: list, others: list) -> str:
-    """What a drop on the entry will do, told while it is dragged over."""
+def drop_hint(photos: list, others: list, reading: bool = False) -> str:
+    """What a drop on the entry will do, told while it is dragged over; while the model
+    reads its pages, photos wait (pages added now would not be read)."""
     parts = []
     if others:
         names = [path.name for path in others]
@@ -96,31 +89,11 @@ def drop_hint(photos: list, others: list) -> str:
             + ", ".join(names[:NAMES_SHOWN])
             + (f" и ещё {more}" if more > 0 else "")
         )
-    if photos:
-        parts.append(f"фото ({len(photos)}) — страницами записи или в инбокс")
+    if photos and reading:
+        parts.append(f"фото ({len(photos)}) — нельзя, пока модель читает страницы")
+    elif photos:
+        parts.append(f"фото ({len(photos)}) — страницами в конец записи")
     return "Отпустите: " + "  ·  ".join(parts)
-
-
-def photos_destination(parent: QWidget, count: int, title: str) -> Destination | None:
-    """Asks where photos dropped on an entry go; None: nowhere."""
-    box = QMessageBox(
-        QMessageBox.Question,
-        "Фото на запись",
-        f"Фото: {count}. Добавить их страницами записи «{title}»?\n\n"
-        "Страницы встанут после её страниц, и запись прочтётся заново со всеми.\n"
-        "Новая дата на них станет отдельным черновиком.",
-        parent=parent,
-    )
-    pages = box.addButton("Страницами записи", QMessageBox.AcceptRole)
-    inbox = box.addButton("В инбокс", QMessageBox.ActionRole)
-    box.addButton(QMessageBox.Cancel)
-    box.setDefaultButton(pages)
-    box.exec()
-    if box.clickedButton() is pages:
-        return Destination.PAGES
-    if box.clickedButton() is inbox:
-        return Destination.INBOX
-    return None
 
 
 class EntryView(QWidget):
@@ -131,12 +104,11 @@ class EntryView(QWidget):
     redigitize_requested = Signal(str)
     delete_requested = Signal(str)
     attempts_requested = Signal(str)  # what the model was told and answered
-    photos_dropped = Signal(list)  # Paths of photos dropped on it, for the inbox
     pages_dropped = Signal(str, list)  # entry id, Paths of photos to be its pages
     page_removed = Signal(bool)  # whether the photo went back to the inbox
-    # Photos dropped: asked where they go once the drop is over (queued), since the
-    # program they were dragged from waits for the drop to end (Explorer stands still)
-    _photos_landed = Signal(object, list)  # the Entry, Paths
+    # Photos dropped: added once the drop is over (queued), since the program they were
+    # dragged from waits for the drop to end (Explorer stands still)
+    _photos_landed = Signal(str, list)  # the entry's id, Paths
 
     def __init__(
         self,
@@ -153,6 +125,7 @@ class EntryView(QWidget):
         self._thumbnails = thumbnails
         self._waiting = waiting
         self.entry: Entry | None = None
+        self._rendered: tuple | None = None  # what the text views show: id, body, marks
         self._banner_actions = {
             "review": self.review_requested,
             "retry": self.retry_requested,
@@ -225,6 +198,7 @@ class EntryView(QWidget):
             thumbnails.ready.connect(viewer.picture_ready)
             viewer.moved.connect(self._move_page)
             viewer.removed.connect(self._remove_page)
+            viewer.rotated.connect(self._rotate_page)
             viewer.add_requested.connect(self._add_pages)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
@@ -234,7 +208,7 @@ class EntryView(QWidget):
         self.reports = ReportView()
         self.tabs.addTab(self.reports, "Отчёты")
         self.setAcceptDrops(True)
-        self._photos_landed.connect(self._place_photos, Qt.QueuedConnection)
+        self._photos_landed.connect(self.pages_dropped, Qt.QueuedConnection)
         for view in (
             self._text,
             self._side_text,
@@ -293,8 +267,9 @@ class EntryView(QWidget):
         self.tabs.setTabText(REPORTS_TAB, f"Отчёты ({len(reports)})")
         self.tabs.setTabVisible(REPORTS_TAB, bool(reports))
         pages = [self._journal.journal.page_path(entry.id, i) for i in entry.images]
+        rotations = [entry.rotation(i) for i in entry.images]
         for viewer in (self._original, self._side_original):
-            viewer.set_pages(pages)
+            viewer.set_pages(pages, rotations)
             # Not while the model reads them: it gives the entries it finds their pages
             viewer.set_editable(entry.status is not Status.DIGITIZING)
         self._render()
@@ -310,7 +285,7 @@ class EntryView(QWidget):
             event.ignore()  # no entry shown: the window's
             return
         event.acceptProposedAction()
-        self.drop_hint.setText(drop_hint(photos, others))
+        self.drop_hint.setText(drop_hint(photos, others, self._reading()))
         self.drop_hint.show()
 
     def dragMoveEvent(self, event) -> None:
@@ -326,17 +301,21 @@ class EntryView(QWidget):
             event.ignore()
             return
         event.acceptProposedAction()
-        entry = self.entry
         if others:
             self.attachments.attach(others)
-        if photos:
-            self._photos_landed.emit(entry, photos)
+        if photos and not self._reading():
+            self._photos_landed.emit(self.entry.id, photos)
 
     def _move_page(self, index: int, to: int) -> None:
         """A page moved earlier or later; read the entry again to have the model read
         them so."""
         if self.entry is not None:
             self._journal.move_page(self.entry.id, index, to)
+
+    def _rotate_page(self, index: int, degrees: int) -> None:
+        """A page turned to read it: kept, the model gets it so too."""
+        if self.entry is not None:
+            self._journal.rotate_page(self.entry.id, index, degrees)
 
     def _remove_page(self, index: int) -> None:
         """A page out of the entry; its text stays (read it again to have the model
@@ -352,12 +331,10 @@ class EntryView(QWidget):
         if paths:
             self.pages_dropped.emit(self.entry.id, paths)
 
-    def _place_photos(self, entry: Entry, photos: list) -> None:
-        where = photos_destination(self, len(photos), entry.title or "Без названия")
-        if where is Destination.PAGES:
-            self.pages_dropped.emit(entry.id, photos)
-        elif where is Destination.INBOX:
-            self.photos_dropped.emit(photos)
+    def _reading(self) -> bool:
+        """The model reads the entry's pages now: it gives the entries it finds their
+        pages, and a page added meanwhile would be lost to them."""
+        return self.entry is not None and self._waiting(self.entry.id)
 
     def _sorted(self, event) -> tuple[list, list]:
         """Photos and what to attach, when an entry is shown to attach it to."""
@@ -375,11 +352,16 @@ class EntryView(QWidget):
         )
 
     def _render(self) -> None:
+        """The text again, when it or the search's words changed: a page turned or
+        moved leaves it, and where it was read to, as it is."""
         if self.entry is None:
             return
-        page = render(
-            self.entry.body, marks=self._search.marks(), mermaid=mermaid_script()
-        )
+        marks = self._search.marks()
+        shown = (self.entry.id, self.entry.body, marks)
+        if shown == self._rendered:
+            return
+        self._rendered = shown
+        page = render(self.entry.body, marks=marks, mermaid=mermaid_script())
         self._text.show_page(page)
         self._side_text.show_page(page)
 

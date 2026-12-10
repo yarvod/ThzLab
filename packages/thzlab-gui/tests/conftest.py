@@ -1,4 +1,5 @@
 import gc
+import itertools
 import os
 import sys
 import time
@@ -13,6 +14,7 @@ import pytest  # noqa: E402
 from PIL import Image  # noqa: E402
 from PySide6.QtCore import QCoreApplication, QEvent, QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
+from thzlab_core.adapters.simulated import SimulatedDigitizer  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -107,3 +109,17 @@ def wait_until(condition, timeout: float = 10.0) -> None:
             raise AssertionError("the condition did not come true")
         QCoreApplication.processEvents()
         QCoreApplication.sendPostedEvents()
+
+
+class NewDays(SimulatedDigitizer):
+    """The simulated model, every reading of a day of its own from 8 December on: the
+    readings of one day would join one entry."""
+
+    def __init__(self):
+        super().__init__()
+        self._days = itertools.count(8)
+
+    def digitize(self, pages, context):
+        result = super().digitize(pages, context)
+        result.answer.entries[0].date = f"2026-12-{next(self._days):02d}"
+        return result

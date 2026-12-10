@@ -12,6 +12,7 @@ from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.search import SearchModel
 from thzlab_gui.models.thumbnails import Thumbnails
 from thzlab_gui.views.cards import CardDelegate
+from thzlab_gui.widgets.image_viewer import upright
 
 CARD_PICTURE = 128
 EMPTY_JOURNAL = "Журнал пуст.\nБросьте фото страниц в окно или нажмите Ctrl+I."
@@ -79,7 +80,7 @@ class EntryList(QWidget):
 
     def _picture(self, entry: EntrySummary) -> QImage | None:
         path = self._journal.journal.page_path(entry.id, entry.image)
-        return self._thumbnails.image(path, CARD_PICTURE)
+        return upright(self._thumbnails.image(path, CARD_PICTURE), entry.rotation)
 
     def _refreshed(self) -> None:
         empty = self.model.rowCount() == 0

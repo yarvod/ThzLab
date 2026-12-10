@@ -11,7 +11,7 @@ import secrets
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from thzlab_core.application.digitizing import (
@@ -75,9 +75,9 @@ JOIN_WINDOW = timedelta(days=1)
 
 @dataclass(frozen=True)
 class Proposal:
-    """What reading an entry's pages again makes of it, not saved; and the drafts made
-    of dates on its pages that the journal had no entry of (a page added later may
-    begin a new one)."""
+    """What reading an entry's pages again makes of it, not saved; and the drafts of
+    dates on its pages that no entry of its photos had (a page added later may begin a
+    new one): new ones, or the journal's entries of those days they joined."""
 
     entry: Entry
     drafts: tuple[Entry, ...] = ()
@@ -312,6 +312,25 @@ class Journal:
                 raise JournalError("only the entry's own pages, each once, are ordered")
             return self.save(replace(entry, images=tuple(images)))
 
+    def rotate_page(self, entry_id: str, image: str, degrees: int) -> Entry:
+        """The page turned by `degrees` clockwise from as it was photographed (0, 90,
+        180, 270): as a person reads it upright, and as the model is given it. The
+        photo itself stays as it was taken."""
+        if degrees % 90:
+            raise JournalError("a page is turned by quarters")
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            if image not in entry.images:
+                raise JournalError(f"{image} is not a page of {entry_id}")
+            turned = entry.rotated(image, degrees)
+            if turned == entry:
+                return entry
+            # No version of its own in `.history/`: how a page is held changes nothing
+            # it says
+            return self._store(
+                replace(turned, updated=self._clock.now()), keep_history=False
+            )
+
     def join(self, entry_id: str, into: str) -> Entry:
         """An entry that goes on from another (its photo begins before any date) joins
         it: its photos become the other's last pages (those it has already are not
@@ -332,10 +351,12 @@ class Journal:
             added = self._entries.copy_pages(
                 whole.id, [self.page_path(part.id, image) for image in new]
             )
+            turned = tuple((a, part.rotation(n)) for n, a in zip(new, added))
             joined = self.save(
                 replace(
                     whole,
                     images=(*whole.images, *added),
+                    rotations=(*whole.rotations, *turned),
                     body=_joined(whole.body, part.body),
                     tags=merge_labels(whole.tags, part.tags),
                     status=Status.DRAFT,
@@ -499,9 +520,11 @@ class Journal:
         time, the entry becomes a draft of the first, keeping only its photos, and each
         other one a new draft with copies of its photos; read again, the entry becomes
         a draft of the one of its date, and a new draft is made only of a date no entry
-        with one of its photos has (a page added later). The drafts, the entry's
-        first. If the model fails, an entry that had no text yet becomes `failed`, and
-        DigitizeError says why."""
+        with one of its photos has (a page added later). A new draft of a day the
+        journal has an entry of joins that entry (`join`): a day is one entry, however
+        many times its pages are sent. The drafts, the entry's first (or the entry of
+        its day it joined). If the model fails, an entry that had no text yet becomes
+        `failed`, and DigitizeError says why."""
         entry = self._entries.read(entry_id)
         try:
             reading, context = self._read(entry, provider, hint)
@@ -520,7 +543,8 @@ class Journal:
             now = self._clock.now()
             current = self._entries.read(entry_id)
             found = combined(reading, current.images)
-            if current.status.unread:
+            new = current.status.unread
+            if new:
                 first, *others = found
                 made = [
                     self._split_off(current, f, now, context, reading) for f in others
@@ -540,7 +564,9 @@ class Journal:
                 apply(current, first.read, now, context.allowed_tags(first.read.tags)),
                 keep_history=current.status is not Status.DIGITIZING,
             )
-            return (draft, *made)
+            if new:
+                return self._settled([draft, *made], keep=[])
+            return (draft, *self._settled(made, keep=[draft]))
 
     def propose(
         self, entry_id: str, provider: str | None = None, hint: str = ""
@@ -548,7 +574,8 @@ class Journal:
         """Read the pages again; the entry as the model would make it, not saved (`save`
         it if a person takes it). Of several entries on its photos, the one of its
         date; of a date no entry with one of its photos has, a new draft (saved) with
-        copies of its photos. The reading is kept either way."""
+        copies of its photos, or the journal's entry of that day it joined. The reading
+        is kept either way."""
         entry = self._entries.read(entry_id)
         reading, context = self._read(entry, provider, hint)
         found = combined(reading, entry.images)
@@ -556,9 +583,12 @@ class Journal:
         with self._lock:
             now = self._clock.now()
             self._keep_reading(entry, reading)
-            drafts = tuple(
-                self._split_off(entry, unmade, now, context, reading)
-                for unmade in self._unmade(entry, found, read)
+            drafts = self._settled(
+                [
+                    self._split_off(entry, unmade, now, context, reading)
+                    for unmade in self._unmade(entry, found, read)
+                ],
+                keep=[entry],
             )
         return Proposal(
             apply(entry, read.read, now, context.allowed_tags(read.read.tags)), drafts
@@ -684,11 +714,40 @@ class Journal:
             updated=now,
             status=Status.DIGITIZING,
             images=images,
+            rotations=tuple(
+                (copy, source.rotation(page)) for page, copy in zip(found.pages, images)
+            ),
         )
         return self._store(
             apply(entry, found.read, now, context.allowed_tags(found.read.tags)),
             keep_history=False,
         )
+
+    def _settled(self, made: list[Entry], keep: list[Entry]) -> tuple[Entry, ...]:
+        """The drafts a reading made, each joined (`join`) to the journal's entry of its
+        day when there is one: pages of a day read apart, or sent again, make no second
+        entry of it. Entries of this reading are none's home, and neither are those in
+        `keep` (the entry read again stays as it is). The entries the drafts are now,
+        each once, in their order."""
+        reading = {entry.id for entry in (*made, *keep)}
+        homes: dict[str, None] = {}
+        for draft in made:
+            home = self._day_entry(draft.day, besides=reading)
+            if home is not None:
+                self.join(draft.id, home)
+            homes.setdefault(home or draft.id, None)
+        return tuple(self._entries.read(entry_id) for entry_id in homes)
+
+    def _day_entry(self, day: date, besides: set[str]) -> str | None:
+        """The journal's entry of a day read already (the first made, of several)."""
+        query = Query(date_from=day, date_to=day)
+        found = [
+            hit.entry
+            for hit in self._index.search(query, self._index.count(query), 0)
+            if hit.entry.id not in besides and not hit.entry.status.unread
+        ]
+        first = min(found, key=lambda summary: summary.created, default=None)
+        return first.id if first else None
 
     def _unmade(self, entry: Entry, found: list[Found], picked: Found) -> list[Found]:
         """The entries a reading of `entry`'s pages found besides `picked` that the
@@ -733,7 +792,11 @@ class Journal:
         pages = []
         for image in part.pages:
             try:
-                pages.append(self._images.for_model(self.page_path(entry.id, image)))
+                pages.append(
+                    self._images.for_model(
+                        self.page_path(entry.id, image), entry.rotation(image)
+                    )
+                )
             except ImageError as error:
                 raise DigitizeError(f"page {image}: {error}") from error
         return pages
