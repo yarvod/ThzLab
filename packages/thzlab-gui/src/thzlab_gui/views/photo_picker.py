@@ -79,7 +79,7 @@ class PhotoPicker(QDialog):
 
 
 def from_disk(parent: QWidget) -> list[Path]:
-    files, _ = QFileDialog.getOpenFileNames(parent, "Фото страниц", "", PHOTOS)
+    files, _ = QFileDialog.getOpenFileNames(parent, "Добавить фото", "", PHOTOS)
     return [Path(f) for f in files]
 
 

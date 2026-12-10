@@ -1,4 +1,4 @@
-"""The sidebar: the inbox and the review, the journal's views, its tags and saved
+"""The sidebar: the inbox, the journal's views, its tags and saved
 searches. Every item is a place: a screen and a search line, so
 filters add up and any view can be saved as a search."""
 
@@ -13,7 +13,6 @@ from thzlab_core.domain.query import token_for
 
 from thzlab_gui import colors, theme
 from thzlab_gui.models.navigation import NavigationModel
-from thzlab_gui.models.review import DRAFTS
 from thzlab_gui.models.search import SearchModel
 from thzlab_gui.screens import Screen
 
@@ -98,13 +97,6 @@ class Sidebar(QTreeWidget):
         self._section("Входящие")
         self._item(
             ScreenPlace("inbox", Screen.INBOX), "Инбокс", "tray-arrow-down", nav.inbox
-        )
-        self._item(
-            ScreenPlace("review", Screen.REVIEW, DRAFTS),
-            "Проверка",
-            "check-decagram-outline",
-            nav.drafts,
-            accent=nav.drafts > 0,
         )
         self._section("Журнал")
         self._item(

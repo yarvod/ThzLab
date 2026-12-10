@@ -32,18 +32,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 from thzlab_core.application.bot import BotEvent, Read, Reading
-from thzlab_core.domain.entry import Status
 
 from thzlab_gui import settings, theme
 from thzlab_gui.models.bot import BotModel, BotState
 from thzlab_gui.models.digitizing import DigitizeQueue, State
+from thzlab_gui.models.editor import EditorModel
 from thzlab_gui.models.entries import EntryListModel
 from thzlab_gui.models.inbox import InboxModel
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.log import LogBook
 from thzlab_gui.models.navigation import NavigationModel
 from thzlab_gui.models.providers import ProvidersModel
-from thzlab_gui.models.review import ReviewModel
 from thzlab_gui.models.search import SearchModel
 from thzlab_gui.models.tables import TablesModel
 from thzlab_gui.models.thumbnails import Thumbnails
@@ -56,8 +55,8 @@ from thzlab_gui.views.entry_list import EntryList
 from thzlab_gui.views.entry_view import EntryView
 from thzlab_gui.views.inbox_view import InboxView
 from thzlab_gui.views.log_view import LogDialog
+from thzlab_gui.views.editor_view import EditorView
 from thzlab_gui.views.queue_view import QueueView
-from thzlab_gui.views.review_view import ReviewView
 from thzlab_gui.views.search_bar import SearchBar
 from thzlab_gui.views.settings_dialog import SettingsDialog, state_text
 from thzlab_gui.views.sidebar import Sidebar
@@ -103,7 +102,7 @@ class MainWindow(QMainWindow):
         self.inbox = InboxModel(journal, self.queue, self)
         self.navigation = NavigationModel(journal, self.search, self.inbox, self)
         self.entries = EntryListModel(journal, self.search, self)
-        self.review = ReviewModel(journal, self.queue, self)
+        self.editor = EditorModel(journal, self.queue, self)
         self.tables = TablesModel(journal, self.search, self)
 
         # Views
@@ -114,8 +113,8 @@ class MainWindow(QMainWindow):
             journal, self.search, self.thumbnails, html_view, self.queue.is_waiting
         )
         self.inbox_view = InboxView(self.inbox, self.thumbnails)
-        self.review_view = ReviewView(
-            self.review,
+        self.editor_view = EditorView(
+            self.editor,
             journal,
             self.navigation,
             self.thumbnails,
@@ -132,16 +131,16 @@ class MainWindow(QMainWindow):
         entries_page.setStretchFactor(1, 1)
         entries_page.setSizes([420, 760])
         self._remember(entries_page, ENTRIES_SPLITTER)
-        review_page = QWidget()
-        review_layout = QVBoxLayout(review_page)
-        review_layout.setContentsMargins(0, 0, 0, 0)
-        review_layout.setSpacing(0)
-        review_layout.addWidget(self.queue_view)
-        review_layout.addWidget(self.review_view, 1)
+        inbox_page = QWidget()
+        inbox_layout = QVBoxLayout(inbox_page)
+        inbox_layout.setContentsMargins(0, 0, 0, 0)
+        inbox_layout.setSpacing(0)
+        inbox_layout.addWidget(self.queue_view)
+        inbox_layout.addWidget(self.inbox_view, 1)
         self.screens: dict[Screen, QWidget] = {
             Screen.ENTRIES: entries_page,
-            Screen.INBOX: self.inbox_view,
-            Screen.REVIEW: review_page,
+            Screen.INBOX: inbox_page,
+            Screen.EDITOR: self.editor_view,
             Screen.TABLES: self.tables_view,
             Screen.CALENDAR: self.calendar_view,
         }
@@ -186,8 +185,6 @@ class MainWindow(QMainWindow):
         return next(s for s, w in self.screens.items() if w is current)
 
     def show_screen(self, screen: Screen) -> None:
-        if screen is Screen.REVIEW and self.screen is not Screen.REVIEW:
-            self.review.open_drafts()
         self.stack.setCurrentWidget(self.screens[screen])
         self.sidebar.mark_screen(screen)
 
@@ -198,10 +195,9 @@ class MainWindow(QMainWindow):
         self.show_screen(Screen.ENTRIES)
         self.entry_list.select(entry_id)
 
-    def review_entry(self, entry_id: str) -> None:
-        self.review.open_entry(entry_id)
-        self.stack.setCurrentWidget(self.screens[Screen.REVIEW])
-        self.sidebar.mark_screen(Screen.REVIEW)
+    def edit_entry(self, entry_id: str) -> None:
+        self.editor.open_entry(entry_id)
+        self.show_screen(Screen.EDITOR)
 
     # What the window does
 
@@ -230,6 +226,19 @@ class MainWindow(QMainWindow):
         )
         return added
 
+    def add_photos(self, entry_id: str, paths: list[Path]) -> int:
+        """Photos of the set-up kept with the entry; the model does not read them."""
+        added = self.journal.add_photos(entry_id, paths)
+        self.statusBar().showMessage(
+            (
+                f"Фото установки добавлено: {added}"
+                if added
+                else "У записи уже есть эти фото"
+            ),
+            STATUS_MESSAGE_MS,
+        )
+        return added
+
     def choose_photos(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(self, "Фото страниц", "", PHOTOS)
         if files:
@@ -247,7 +256,7 @@ class MainWindow(QMainWindow):
 
     def new_entry(self) -> None:
         entry = self.journal.new_entry("Новая запись")
-        self.review_entry(entry.id)
+        self.edit_entry(entry.id)
 
     def delete_entry(self, entry_id: str) -> None:
         answer = QMessageBox.question(
@@ -317,7 +326,7 @@ class MainWindow(QMainWindow):
             waiting = self.queue.count(State.WAITING)
             later = (
                 f" Ещё {waiting} в очереди: их можно будет распознать при следующем "
-                "запуске (экран «Проверка»)."
+                "запуске (экран «Инбокс»)."
                 if waiting
                 else ""
             )
@@ -330,8 +339,8 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.Yes:
                 event.ignore()
                 return
-        if self.screen is Screen.REVIEW and self.review.dirty:
-            self.review.save()
+        if self.screen is Screen.EDITOR and self.editor.dirty:
+            self.editor.save()
         settings.settings().setValue(settings.GEOMETRY, self.saveGeometry())
         self.queue.wait()
         self.thumbnails.wait()
@@ -410,8 +419,8 @@ class MainWindow(QMainWindow):
         self._count_label = QLabel()
         self._busy_label = QToolButton()
         self._busy_label.setAutoRaise(True)
-        self._busy_label.setToolTip("Очередь модели: открыть «Проверку»")
-        self._busy_label.clicked.connect(lambda: self.show_screen(Screen.REVIEW))
+        self._busy_label.setToolTip("Очередь модели: открыть инбокс")
+        self._busy_label.clicked.connect(lambda: self.show_screen(Screen.INBOX))
         self._broken_label = QLabel()
         self._bot_label = QToolButton()
         self._bot_label.setAutoRaise(True)
@@ -467,10 +476,10 @@ class MainWindow(QMainWindow):
         elif isinstance(event, Read) and event.error:
             message = f"Бот: фото от @{event.sender} не прочитаны — {event.error}"
         else:
-            self.journal.written_elsewhere(*event.drafts)
-            for draft in event.drafts:  # one may be the entry under review, joined
-                self.review.changed_elsewhere(draft)
-            message = f"Бот: от @{event.sender} черновиков {len(event.drafts)}"
+            self.journal.written_elsewhere(*event.entries)
+            for entry_id in event.entries:  # one may be the entry edited, joined
+                self.editor.changed_elsewhere(entry_id)
+            message = f"Бот: от @{event.sender} записей {len(event.entries)}"
         self.statusBar().showMessage(message, STATUS_MESSAGE_MS)
 
     def _open_bot_settings(self) -> None:
@@ -497,9 +506,8 @@ class MainWindow(QMainWindow):
         for screen, title, keys in (
             (Screen.ENTRIES, "Записи", "Ctrl+1"),
             (Screen.INBOX, "Инбокс", "Ctrl+2"),
-            (Screen.REVIEW, "Проверка", "Ctrl+3"),
-            (Screen.CALENDAR, "Календарь", "Ctrl+4"),
-            (Screen.TABLES, "Таблицы", "Ctrl+5"),
+            (Screen.CALENDAR, "Календарь", "Ctrl+3"),
+            (Screen.TABLES, "Таблицы", "Ctrl+4"),
         ):
             view.addAction(
                 title, QKeySequence(keys), lambda s=screen: self.show_screen(s)
@@ -527,22 +535,23 @@ class MainWindow(QMainWindow):
         # The list chose its first entry as it was made, before anyone listened
         self.entry_view.show_entry(self.entry_list.current)
         self.entry_list.current_changed.connect(self.entry_view.show_entry)
-        self.entry_list.activated.connect(self._activated)
+        self.entry_list.activated.connect(lambda _id: self.entry_view.setFocus())
         self.entry_list.delete_requested.connect(self.delete_entry)
         self.entry_view.token_clicked.connect(self.search.toggle)
-        self.entry_view.edit_requested.connect(self.review_entry)
-        self.entry_view.review_requested.connect(self.review_entry)
+        self.entry_view.edit_requested.connect(self.edit_entry)
         self.entry_view.retry_requested.connect(self.queue.digitize)
         self.entry_view.redigitize_requested.connect(self._redigitize)
         self.entry_view.delete_requested.connect(self.delete_entry)
         self.entry_view.attempts_requested.connect(self.show_attempts)
         self.entry_view.pages_dropped.connect(self.add_pages)
+        self.entry_view.photos_dropped.connect(self.add_photos)
         self.entry_view.page_removed.connect(self._page_removed)
-        self.review_view.page_removed.connect(self._page_removed)
-        self.review_view.attempts_requested.connect(self.show_attempts)
+        self.editor_view.page_removed.connect(self._page_removed)
+        self.editor_view.attempts_requested.connect(self.show_attempts)
         self.inbox_view.import_requested.connect(self.choose_photos)
         self.inbox_view.sent.connect(self._sent_to_model)
-        self.review_view.back_requested.connect(self._back_from_review)
+        self.editor_view.back_requested.connect(self._back_from_editor)
+        self.editor.closed.connect(lambda: self.show_screen(Screen.ENTRIES))
         self.tables_view.entry_requested.connect(self.open_entry)
         self.calendar_view.day_chosen.connect(self._day_chosen)
         self.bot.changed.connect(self._update_bot_status)
@@ -560,7 +569,7 @@ class MainWindow(QMainWindow):
         )
         self.queue.digitized.connect(
             lambda entry_id: self.statusBar().showMessage(
-                "Модель прочла страницы: черновик ждёт проверки", STATUS_MESSAGE_MS
+                "Модель прочла страницы: запись в журнале", STATUS_MESSAGE_MS
             )
         )
         self.update_check.found.connect(self._update_found)
@@ -578,29 +587,19 @@ class MainWindow(QMainWindow):
     # Reactions
 
     def _searched(self, _text: str) -> None:
-        """A search shows what it finds; a draft being corrected is kept first."""
-        if self.screen is Screen.REVIEW and self.review.dirty:
-            self.review.save()
-        if self.screen in (Screen.INBOX, Screen.REVIEW):
+        """A search shows what it finds; an entry being corrected is kept first."""
+        if self.screen is Screen.EDITOR and self.editor.dirty:
+            self.editor.save()
+        if self.screen in (Screen.INBOX, Screen.EDITOR):
             self.show_screen(Screen.ENTRIES)
 
-    def _activated(self, entry_id: str) -> None:
-        summary = self.journal.journal.summary(entry_id)
-        if summary is not None and summary.status is Status.DRAFT:
-            self.review_entry(entry_id)
-        else:
-            self.entry_view.setFocus()
-
     def _queue_entry(self, entry_id: str) -> None:
-        summary = self.journal.journal.summary(entry_id)
-        if summary is not None and summary.status is Status.DRAFT:
-            self.review_entry(entry_id)
-        elif summary is not None:
+        if self.journal.journal.summary(entry_id) is not None:
             self.open_entry(entry_id)
 
     def _redigitize(self, entry_id: str) -> None:
-        self.review_entry(entry_id)
-        self.review.redigitize()
+        self.edit_entry(entry_id)
+        self.editor.redigitize()
 
     def _page_removed(self, to_inbox: bool) -> None:
         where = "оно в инбоксе" if to_inbox else "оно осталось у другой записи"
@@ -612,13 +611,12 @@ class MainWindow(QMainWindow):
 
     def _sent_to_model(self, photos: int) -> None:
         self.statusBar().showMessage(
-            f"Модели отправлено фото: {photos}; она разделит их на записи, черновики "
-            "появятся в «Проверке»",
+            f"Модели отправлено фото: {photos}; она разделит их на записи журнала",
             STATUS_MESSAGE_MS,
         )
 
-    def _back_from_review(self) -> None:
-        current = self.review.entry.id if self.review.entry else None
+    def _back_from_editor(self) -> None:
+        current = self.editor.entry.id if self.editor.entry else None
         self.show_screen(Screen.ENTRIES)
         if current:
             self.entry_list.select(current)

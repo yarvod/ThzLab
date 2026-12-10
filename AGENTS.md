@@ -2,8 +2,9 @@
 
 ThzLab is an electronic lab journal: pages of a paper lab journal are photographed, a vision
 model turns them into Markdown (GFM tables, Mermaid diagrams), metadata and JSON, and every
-entry keeps its original photos. A person reviews what the model read side by side with the
-photo before it joins the journal. See `docs/architecture.md` for the design,
+entry keeps its original photos, and photos of the set-up apart from its pages. What the
+model read goes straight into the journal; a person corrects it beside the photos when they
+like. See `docs/architecture.md` for the design,
 `docs/interface.md` for the window and its flows, `docs/backlog.md` for ideas not taken up yet.
 
 ## Project Structure & Module Organization
@@ -43,7 +44,7 @@ lint-imports` checks it (contracts in the root `pyproject.toml`).
     its process tells the window, `Ready`/`Reading`/`Read`, one JSON line each),
     `errors.py` (`JournalError`, `DigitizeError`, `ProviderError`, `BotError`).
   - `adapters/`: `files.py` (`entry.md` with YAML front matter in a fixed order, `data.json`
-    derived on every save, `pages/`, `.history/`, `.trash/`, `inbox/`), `sqlite_index.py`
+    derived on every save, `pages/`, `photos/`, `.history/`, `.trash/`, `inbox/`), `sqlite_index.py`
     (FTS5 `unicode61 remove_diacritics 2`, WAL, a connection per thread, facets, tables,
     rebuilt by mtime), `prompting.py` (what the model is told, and the same for a person),
     `openai_digitizer.py` (OpenAI-compatible `chat/completions` with base64 images and
@@ -107,30 +108,31 @@ lint-imports` checks it (contracts in the root `pyproject.toml`).
     the window over its journal; stopped by closing its stdin, cut off after `STOP_MS`), `search.py` (the query line),
     `navigation.py` (a place = a screen + a query), `entries.py` (the list by day with
     snippets), `inbox.py`, `thumbnails.py`, `digitizing.py` (the queue: progress, Pause,
-    Resume, Stop, Retry; reading again for review apart), `review.py` (a draft being checked,
-    Accept → the next; drafts join as they come), `tables.py`, `providers.py`,
+    Resume, Stop, Retry; reading again for the editor apart), `editor.py` (one entry
+    corrected beside its photos, Ctrl+S saves), `tables.py`, `providers.py`,
     `update_check.py`, `log.py` (`LogBook`: the program's log to its file and to the window).
   - `widgets/`: `flow.py`, `chips.py` (chips with completion), `drops.py` (dropped paths;
     the photo filter of file dialogs; views that pass drops on to the widget they are
     in), `html_view.py` (QtWebEngine,
     or a QTextBrowser where it cannot run, e.g. offscreen), `image_viewer.py` (zoom, pan,
-    Fit, 1:1, rotation, page strip, a page moved earlier or later or taken out, photos
-    added), `photo_grid.py` (photos as a grid of pictures: the inbox, the picker),
+    Fit, 1:1, rotation, page strip, a page moved earlier or later, taken out or made a
+    photo of the set-up and back, photos added; `Words` for pages or photos),
+    `photo_grid.py` (photos as a grid of pictures: the inbox, the picker),
     `pdf_view.py` (a PDF by width, the whole page or zoomed: Ctrl+wheel, a pinch,
     dragged),
     `markdown_editor.py` (highlighting, doubts, F8 /
     Shift+F8, Ctrl+. unmarks one).
   - `views/`: `sidebar.py`, `search_bar.py` (Ctrl+K, tags completed after `#`),
-    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Отчёты; pages moved earlier or later,
-    taken out (back to the inbox when no other entry has them) or added;
-    folders and files dropped on it are attached, photos become its pages or go to
-    the inbox, as a person answers),
+    `cards.py` + `entry_list.py`, `entry_view.py` (Текст / Оригинал / Рядом / Фото /
+    Отчёты; pages moved earlier or later, turned, taken out (back to the inbox when no
+    other entry has them) or added; folders and files dropped on it are attached, photos
+    become its pages, or on Фото its photos of the set-up),
     `attachments_view.py` (the entry's attachments under its title), `report_view.py` (PDF
     reports in the window, QtPdf, zoomed), `inbox_view.py` (the photos in order, Digitize all or those chosen), `queue_view.py` (the
-    model's queue above the review), `review_view.py` + `proposal.py` (the draft's date in
+    model's queue above the inbox), `editor_view.py` + `proposal.py` (the entry's date in
     the header; what the model found of the pages, a button each: another order,
     a page missing after or before, a reading out of date; pages moved there;
-    Re-digitize shown against the current text; a draft with no date joins the entry it
+    Re-digitize shown against the current text; an entry with no date joins the entry it
     goes on from; a photo given by mistake taken out, one added and read again),
     `photo_picker.py` (photos to add: of the inbox or from disk),
     `attempts_view.py` (what the model was told and answered),
@@ -153,12 +155,13 @@ lint-imports` checks it (contracts in the root `pyproject.toml`).
 ## The journal on disk
 
 A journal is a folder; its files are the truth and the SQLite index is derived:
-`thzlab.toml`, `inbox/`, `entries/<id>/` (`entry.md`, `data.json`, `pages/`,
-`digitized.json` with every attempt, `.history/`), `.trash/`, `.thzlab/` (index, thumbnails,
-hashes; not in git). An entry's id (`2026-12-08-7f3a9c`) never changes. Text, tables and
-diagrams live only in `entry.md`; `data.json` is rewritten from it on every save and never
-edited. Nothing the model read joins the journal before a person accepts it
-(`status: draft` → `reviewed`). Deleting moves to `.trash/`.
+`thzlab.toml`, `inbox/`, `entries/<id>/` (`entry.md`, `data.json`, `pages/`, `photos/`
+(the set-up, never read into text), `digitized.json` with every attempt, `.history/`),
+`.trash/`, `.thzlab/` (index, thumbnails, hashes; not in git). An entry's id
+(`2026-12-08-7f3a9c`) never changes. Text, tables and diagrams live only in `entry.md`;
+`data.json` is rewritten from it on every save and never edited. What the model read is an
+entry of the journal at once (`status: digitizing` → `ready`, or `failed`); a day is one
+entry. Deleting moves to `.trash/`.
 
 ## Architecture Rules — Required
 

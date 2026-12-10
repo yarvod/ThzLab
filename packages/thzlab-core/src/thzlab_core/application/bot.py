@@ -143,10 +143,10 @@ class Reading(msgspec.Struct, tag="reading"):
 
 
 class Read(msgspec.Struct, tag="read"):
-    """What came of them: the drafts made, or why none was."""
+    """What came of them: the entries read into the journal, or why none was."""
 
     sender: str
-    drafts: list[str] = msgspec.field(default_factory=list)  # their entry ids
+    entries: list[str] = msgspec.field(default_factory=list)  # their ids
     error: str = ""
 
 

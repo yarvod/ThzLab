@@ -1,7 +1,7 @@
 [project]
 name = "thzlab-bot"
 version = "0.0.1b7"
-description = "ThzLab Telegram bot: photos of journal pages sent to it become drafts of the journal"
+description = "ThzLab Telegram bot: photos of journal pages sent to it become entries of the journal"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"

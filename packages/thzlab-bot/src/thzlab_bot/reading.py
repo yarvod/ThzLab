@@ -1,9 +1,9 @@
-"""Photos sent together become drafts of the journal, and what the chat is told of it.
+"""Photos sent together become entries of the journal, and what the chat is told of it.
 
 The photos go into the journal's inbox (those it has already are skipped), become one
-entry, and the model reads it as the window reads one: it makes as many drafts as it
-finds dates on the pages, each with its own photos. The drafts wait for a person to
-review them in the window; nothing joins the journal before that.
+entry, and the model reads it as the window reads one: it makes as many entries as it
+finds dates on the pages, each with its own photos, or adds them to the journal's entry
+of their day.
 """
 
 from __future__ import annotations
@@ -18,8 +18,6 @@ from thzlab_core.application.errors import DigitizeError
 from thzlab_core.application.journal import Journal
 from thzlab_core.domain.entry import Entry
 from thzlab_core.domain.grouping import in_order
-
-WAITING = "Ждут проверки в окне ThzLab."
 
 
 class Outcome(Protocol):
@@ -42,11 +40,13 @@ class Known:
 
 
 @dataclass(frozen=True)
-class Drafts:
+class Entries:
+    """What the model read went into the journal."""
+
     entries: tuple[Entry, ...]
 
     def reply(self) -> str:
-        lines = [f"Записей: {len(self.entries)}. {WAITING}"]
+        lines = [f"В журнале записей: {len(self.entries)}."]
         lines += [f"• {_line(entry)}" for entry in self.entries]
         return "\n".join(lines)
 
@@ -100,7 +100,7 @@ class Reader:
             return Known()
         entry = self._journal.create_entry(in_order(added))
         try:
-            return Drafts(self._journal.digitize(entry.id, hint=hint))
+            return Entries(self._journal.digitize(entry.id, hint=hint))
         except DigitizeError as error:
             return Failed(entry.id, str(error))
 
@@ -109,5 +109,6 @@ def _line(entry: Entry) -> str:
     day = f"{entry.date:%d.%m.%Y}" if entry.date else "без даты"
     title = entry.title or "без заголовка"
     tags = "".join(f" #{tag}" for tag in entry.tags)
-    doubts = len(entry.doubts)
-    return f"{day} — {title}{tags}" + (f" · сомнений: {doubts}" if doubts else "")
+    notes = [f"сомнений: {len(entry.doubts)}"] * bool(entry.doubts)
+    notes += [f"фото установки: {len(entry.photos)}"] * bool(entry.photos)
+    return f"{day} — {title}{tags}" + "".join(f" · {note}" for note in notes)

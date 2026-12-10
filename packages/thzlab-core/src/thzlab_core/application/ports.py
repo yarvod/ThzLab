@@ -61,12 +61,24 @@ class EntryStore(Protocol):
         """Copy photos (another entry's pages, a photo on disk) into the entry's
         `pages/`; they stay where they are. Their names relative to its folder."""
 
-    def remove_pages(self, entry_id: str, images: Sequence[str]) -> None:
-        """Delete pages of an entry whose photos are kept elsewhere: copies in other
-        entries (a reading gave them to those), or in the inbox."""
+    def add_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        """Move photos that are no pages (the set-up, a device) into the entry's
+        `photos/`: of the inbox, or its own pages the model found to be none. Their
+        names relative to its folder."""
 
-    def page_files(self) -> list[Path]:
-        """Every original page of every entry."""
+    def copy_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        """Copy such photos (another entry's, a photo on disk) into the entry's
+        `photos/`; they stay where they are. Their names relative to its folder."""
+
+    def remove_pictures(self, entry_id: str, images: Sequence[str]) -> None:
+        """Delete pages or photos of an entry that are kept elsewhere: copies in other
+        entries (a reading gave them to those), in the inbox, or in the trash."""
+
+    def trash_picture(self, entry_id: str, image: str) -> None:
+        """A page or photo of an entry into the journal's `.trash/`."""
+
+    def picture_files(self) -> list[Path]:
+        """Every original page and photo of every entry."""
 
     def attempts(self, entry_id: str) -> list[Attempt]:
         ...

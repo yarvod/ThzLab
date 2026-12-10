@@ -3,7 +3,7 @@ the window over the open journal, started and stopped here.
 
 The bot is a program of its own (`thzlab_bot`, on aiogram): the window starts it by its
 command and never imports it. It writes into the journal as any other process does, so
-the drafts it makes come to the window as the journal's changes. What it tells (ready,
+the entries it reads come to the window as the journal's changes. What it tells (ready,
 reading, read) comes as JSON lines on its stdout; its log, on stderr, goes to the
 program's log. Closing its stdin asks it to stop: it ends the readings it started and
 exits. Its stdin closes as well when the window is gone, however that ends, so the bot

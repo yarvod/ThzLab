@@ -6,14 +6,14 @@ from thzlab_core.domain.query import Has, parse, toggle, token_for, tokens
 
 def test_words_phrases_and_filters():
     query = parse(
-        'смеситель "щель 2.8" #SIS tag:iv ' "has:table has:doubt status:draft iv"
+        'смеситель "щель 2.8" #SIS tag:iv ' "has:table has:doubt status:failed iv"
     )
     assert query.words == ("смеситель", "iv")
     assert query.phrases == ("щель 2.8",)
     assert query.prefix
     assert query.tags == ("sis", "iv")
     assert query.has == {Has.TABLE, Has.DOUBT}
-    assert query.status is Status.DRAFT
+    assert query.status is Status.FAILED
     assert query.problems == ()
 
 
@@ -49,7 +49,7 @@ def test_unknown_keys_and_times_are_words():
 
 def test_toggle_and_tokens():
     assert token_for("tag", "sis") == "#sis"
-    assert token_for("status", "draft") == "status:draft"
+    assert token_for("status", "failed") == "status:failed"
     assert token_for("tag", "две метки") == 'tag:"две метки"'
     text = toggle("смеситель", "#sis")
     assert text == "смеситель #sis"

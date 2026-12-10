@@ -1,7 +1,8 @@
-"""What a vision model answers about photographed pages, and how it becomes drafts.
+"""What a vision model answers about photographed pages, and how it becomes entries.
 
 `Digitized` is the answer's shape: the entries the pages hold, one per date written in
-the journal, each with the photos it is on. The JSON schema the model is held to is
+the journal, each with the photos it is on, and the photos given that are no pages (the
+set-up, a device, a screen) with the entry they belong to. The JSON schema the model is held to is
 generated from it (`schema()`), never written by hand. Many photos are read in parts
 (`Attempt.part`); `combined` makes one list of entries of them.
 """
@@ -78,6 +79,14 @@ class DigitizedEntry(msgspec.Struct):
             description="The photos this entry is written on, by their numbers as "
             "given (from 1): every photo with a part of it; a photo where one entry "
             "ends and the next begins is in both"
+        ),
+    ] = msgspec.field(default_factory=list)
+    photos: Annotated[
+        list[int],
+        msgspec.Meta(
+            description="The photos given that are not pages of the journal but belong "
+            "to this entry: the set-up, a device, a sample, a screen or a plot; by "
+            "their numbers as given (from 1). Never transcribed. [] for none"
         ),
     ] = msgspec.field(default_factory=list)
     begins_before: Annotated[
@@ -279,7 +288,8 @@ def last_reading(attempts: Sequence[Attempt]) -> tuple[Attempt, ...]:
 
 def kept_as(attempts: Sequence[Attempt], names: dict[str, str]) -> list[Attempt]:
     """A reading as an entry made of some of its photos keeps it: the parts that read
-    one of them, each photo by the entry's name for it (`names`), None for the others."""
+    one of them, each photo by the entry's name for it (`names`), None for the others.
+    """
     return [
         msgspec.structs.replace(attempt, pages=[names.get(p) for p in attempt.pages])
         for attempt in attempts
@@ -289,10 +299,12 @@ def kept_as(attempts: Sequence[Attempt], names: dict[str, str]) -> list[Attempt]
 
 @dataclass(frozen=True)
 class Found:
-    """An entry a reading found and the photos it is on, in the order the pages go."""
+    """An entry a reading found and the photos it is on, in the order the pages go, and
+    the photos of it that are no pages (the set-up, a device), in the order given."""
 
     read: DigitizedEntry
     pages: tuple[str, ...]
+    photos: tuple[str, ...] = ()
 
 
 def _order(answer: Digitized, count: int) -> list[int]:
@@ -306,16 +318,22 @@ def _order(answer: Digitized, count: int) -> list[int]:
 
 def found_in(answer: Digitized, pages: Sequence[str | None]) -> list[Found]:
     """The entries of an answer about `pages` (the photos as given), each with its
-    photos in the order found. An entry naming none of them is on them all (answers
-    kept before `pages` was asked for); a photo in no entry goes to the entry of the
-    photo before it (a page without a date goes on from it), else to the first."""
+    pages in the order found and its photos that are no pages. A photo some entry has
+    as a page is a page. An entry naming no page is on every page (answers kept before
+    `pages` was asked for); a photo in no entry goes to the entry of the photo before
+    it (a page without a date goes on from it), else to the first."""
     order = _order(answer, len(pages))
     rank = {index: place for place, index in enumerate(order)}
-    members = [
-        {n - 1 for n in read.pages if 1 <= n <= len(pages)} or set(range(len(pages)))
+    named = [
+        {n - 1 for n in read.pages if 1 <= n <= len(pages)} for read in answer.entries
+    ]
+    pictures = [
+        {n - 1 for n in read.photos if 1 <= n <= len(pages)} - set().union(*named)
         for read in answer.entries
     ]
-    held = set().union(*members)
+    no_pages = set().union(*pictures)
+    members = [indices or set(range(len(pages))) - no_pages for indices in named]
+    held = set().union(*members, no_pages)
     for index in order:
         if index in held:
             continue
@@ -331,8 +349,9 @@ def found_in(answer: Digitized, pages: Sequence[str | None]) -> list[Found]:
             tuple(
                 pages[i] for i in sorted(indices, key=rank.get) if pages[i] is not None
             ),
+            tuple(pages[i] for i in sorted(photos) if pages[i] is not None),
         )
-        for read, indices in zip(answer.entries, members)
+        for read, indices, photos in zip(answer.entries, members, pictures)
     ]
 
 
@@ -371,8 +390,13 @@ def _merged(first: Found, then: Found) -> Found:
         doubts=[*a.doubts, *b.doubts],
         goes_on=b.goes_on,
         pages=[],  # numbers of two parts: `Found.pages` names them
+        photos=[],
     )
-    return Found(read, (*first.pages, *(p for p in then.pages if p not in first.pages)))
+    return Found(
+        read,
+        (*first.pages, *(p for p in then.pages if p not in first.pages)),
+        (*first.photos, *(p for p in then.photos if p not in first.photos)),
+    )
 
 
 @dataclass(frozen=True)
@@ -430,8 +454,8 @@ def pick(found: Sequence[Found], entry: Entry) -> Found:
 def apply(
     entry: Entry, read: DigitizedEntry, updated: datetime, tags: tuple[str, ...]
 ) -> Entry:
-    """The entry as a draft of what the model read (`tags`: those of it the journal
-    takes); tags a person gave are kept."""
+    """The entry as the model read it (`tags`: those of it the journal takes); tags a
+    person gave are kept."""
     return replace(
         entry,
         title=read.title.strip() or entry.title,
@@ -439,6 +463,6 @@ def apply(
         tags=merge_labels(entry.tags, tags),
         summary=read.summary.strip(),
         body=read.markdown.strip() + "\n",
-        status=Status.DRAFT,
+        status=Status.READY,
         updated=updated,
     )

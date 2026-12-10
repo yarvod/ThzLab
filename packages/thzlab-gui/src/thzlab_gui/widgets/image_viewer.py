@@ -1,11 +1,14 @@
 """Photographed pages to read: zoom with the wheel around the cursor, drag to move,
 Fit, 1:1, turn by a quarter (each page as it was last turned), a strip of the pages to
 go from one to another, and (where a person edits the pages) the page shown moved
-earlier or later or taken out, and photos added."""
+earlier or later, taken out or made the other kind (a page that is a photo of the
+set-up, a photo that is a page), and photos added. The same for an entry's photos of
+the set-up."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPixmap, QTransform
@@ -127,15 +130,51 @@ class ImageViewer(QGraphicsView):
         self.zoom_changed.emit(zoom)
 
 
+@dataclass(frozen=True)
+class Words:
+    """What a viewer calls what it shows and what its tools do to it."""
+
+    empty: str
+    earlier: str
+    later: str
+    remove: str
+    add: str
+    place: str  # where the one shown is: {number}, {count}
+    other_kind: str  # the tool that makes the one shown the other kind
+
+
+PAGE_WORDS = Words(
+    empty="Нет фото страниц",
+    earlier="Страницу раньше",
+    later="Страницу позже",
+    remove="Убрать это фото из записи (фото, которого нет у других записей, вернётся "
+    "в инбокс)",
+    add="Добавить фото в конец записи…",
+    place="страница {number} из {count}",
+    other_kind="Это не страница, а фото установки или прибора: в фото записи",
+)
+PHOTO_WORDS = Words(
+    empty="Нет фото установки.\nБросьте фото сюда или «Добавить…»: модель их не читает",
+    earlier="Фото раньше",
+    later="Фото позже",
+    remove="Убрать это фото из записи (в корзину журнала)",
+    add="Добавить фото установки, приборов, экранов…",
+    place="фото {number} из {count}",
+    other_kind="Это страница журнала: в страницы записи",
+)
+
+
 class PageViewer(QWidget):
-    """The pages of an entry: the viewer, its tools and the strip of pages. Pictures come
-    from `picture(path, size)`, which may answer later through `picture_ready`.
-    Editable, it asks to move the page shown (`moved`: from, to), to take it out
-    (`removed`) or to add photos (`add_requested`); whoever owns the pages does it and
-    shows them again."""
+    """The pages of an entry (or its photos, with their `words`): the viewer, its tools
+    and the strip of pages. Pictures come from `picture(path, size)`, which may answer
+    later through `picture_ready`. Editable, it asks to move the page shown (`moved`:
+    from, to), to take it out (`removed`), to make it the other kind (`retyped`) or to
+    add photos (`add_requested`); whoever owns the pages does it and shows them
+    again."""
 
     moved = Signal(int, int)
     removed = Signal(int)  # the page shown, to be taken out of the entry
+    retyped = Signal(int)  # the page shown is the other kind: a photo, or a page
     add_requested = Signal()
     # A person turned a page (its index, degrees clockwise from as photographed): the
     # owner keeps it, so that the page is shown so the next time
@@ -145,11 +184,13 @@ class PageViewer(QWidget):
         self,
         picture: Callable[[object, int], QImage | None],
         page_size: int,
+        words: Words = PAGE_WORDS,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self._picture = picture
         self._page_size = page_size
+        self._words = words
         self._pages: list = []
         self._rotations: list[int] = []  # each page's, degrees clockwise
         self._current = 0
@@ -162,7 +203,7 @@ class PageViewer(QWidget):
         self.viewer.zoom_changed.connect(
             lambda z: self._zoom_label.setText(f"{z * 100:.0f}%")
         )
-        self._empty = QLabel("Нет фото страниц")
+        self._empty = QLabel(words.empty)
         self._empty.setProperty("role", "empty")
         self._empty.setAlignment(Qt.AlignCenter)
         self._strip = QListWidget()
@@ -199,24 +240,24 @@ class PageViewer(QWidget):
         tools.addWidget(actual)
         tools.addStretch(1)
         self._earlier = _tool(
-            "arrow-left-bold-outline", "Страницу раньше", lambda: self._move(-1)
+            "arrow-left-bold-outline", words.earlier, lambda: self._move(-1)
         )
         self._later = _tool(
-            "arrow-right-bold-outline", "Страницу позже", lambda: self._move(1)
+            "arrow-right-bold-outline", words.later, lambda: self._move(1)
         )
-        self._remove = _tool(
-            "image-remove-outline",
-            "Убрать это фото из записи (фото, которого нет у других записей, вернётся "
-            "в инбокс)",
-            self._remove_shown,
-        )
-        self._add = _tool(
-            "image-plus-outline", "Добавить фото в конец записи…", self.add_requested
-        )
+        self._retype = _tool("swap-horizontal", words.other_kind, self._retype_shown)
+        self._remove = _tool("image-remove-outline", words.remove, self._remove_shown)
+        self._add = _tool("image-plus-outline", words.add, self.add_requested)
         for button, text in ((self._remove, "Убрать"), (self._add, "Добавить…")):
             button.setText(text)  # not a view's tool: what a person does to the entry
             button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        for button in (self._earlier, self._later, self._remove, self._add):
+        for button in (
+            self._earlier,
+            self._later,
+            self._retype,
+            self._remove,
+            self._add,
+        ):
             tools.addWidget(button)
         self._page_label = QLabel("")
         self._page_label.setProperty("role", "muted")
@@ -297,7 +338,9 @@ class PageViewer(QWidget):
             self._show_moves()
             return
         self._strip.setCurrentRow(index)
-        self._page_label.setText(f"страница {index + 1} из {len(self._pages)}")
+        self._page_label.setText(
+            self._words.place.format(number=index + 1, count=len(self._pages))
+        )
         self.viewer.set_image(
             self._picture(self._pages[index], self._page_size), self._rotations[index]
         )
@@ -340,6 +383,10 @@ class PageViewer(QWidget):
         if self._editable and 0 <= self._current < len(self._pages):
             self.removed.emit(self._current)
 
+    def _retype_shown(self) -> None:
+        if self._editable and 0 <= self._current < len(self._pages):
+            self.retyped.emit(self._current)
+
     def _show_moves(self) -> None:
         moves = self._editable and len(self._pages) > 1
         for button in (self._earlier, self._later):
@@ -347,6 +394,7 @@ class PageViewer(QWidget):
         self._earlier.setEnabled(self._current > 0)
         self._later.setEnabled(0 <= self._current < len(self._pages) - 1)
         self._remove.setVisible(self._editable and bool(self._pages))
+        self._retype.setVisible(self._editable and bool(self._pages))
         self._add.setVisible(self._editable)
 
     def _show_empty(self, empty: bool) -> None:

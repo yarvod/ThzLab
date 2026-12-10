@@ -1,4 +1,4 @@
-"""The model's queue, above the review: how far the batch is (read, waiting, failed,
+"""The model's queue, above the inbox: how far the batch is (read, waiting, failed,
 about how long is left), Pause / Resume / Stop, and each entry of it with what came of
 it; a click opens the entry. Entries left `digitizing` by an earlier run are offered to
 be read again."""
@@ -66,8 +66,8 @@ def item_line(item: QueueItem, title: str) -> str:
     parts = [title, word]
     if item.seconds is not None and item.state is State.DONE:
         parts.append(duration(item.seconds))
-    if len(item.drafts) > 1:
-        parts.append(f"записей: {len(item.drafts)}")
+    if len(item.entries) > 1:
+        parts.append(f"записей: {len(item.entries)}")
     if item.message:
         parts.append(item.message)
     return " — ".join(parts[:2]) + "".join(f" · {p}" for p in parts[2:])

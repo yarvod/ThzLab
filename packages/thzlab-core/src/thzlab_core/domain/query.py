@@ -7,7 +7,7 @@
 | `#sis`, `tag:sis`                         | a tag                                  |
 | `date:2026-11`, `from:2026-11-01`, `to:…` | dates written on the page (day, month, year) |
 | `has:table`, `has:diagram`, `has:doubt`   | what the entry holds                   |
-| `status:draft`                            | its status                             |
+| `status:failed`                           | its status                             |
 
 A filter that cannot be read (`date:soon`) is not an error while a person types: it is
 left out and named in `Query.problems`.
@@ -136,7 +136,7 @@ def parse(text: str) -> Query:
 
 
 def token_for(kind: str, value: str) -> str:
-    """The token that filters by one value: `tag` → `#sis`, `status` → `status:draft`."""
+    """The token that filters by one value: `tag` → `#sis`, `status` → `status:failed`."""
     if kind == "tag" and " " not in value:
         return f"#{value}"
     return f'{kind}:"{value}"' if " " in value else f"{kind}:{value}"

@@ -19,12 +19,11 @@ DAY_HEIGHT = 30
 PICTURE = 62
 PAD = 12
 
-# What a card says of an entry on its way to the journal
+# What a card says of an entry whose pages are not read yet
 STATUS_MARKS = {
     Status.DIGITIZING: ("распознаётся…", colors.ACCENT),
-    Status.DRAFT: ("● черновик", colors.ACCENT),
     Status.FAILED: ("ошибка распознавания", colors.BAD),
-    Status.REVIEWED: ("", colors.MUTED),
+    Status.READY: ("", colors.MUTED),
 }
 
 

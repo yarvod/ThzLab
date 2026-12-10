@@ -11,7 +11,7 @@ from thzlab_gui.models.entries import DayRow, EntryListModel, EntryRow, day_labe
 from thzlab_gui.models.inbox import InboxModel
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.navigation import NavigationModel
-from thzlab_gui.models.review import ReviewModel
+from thzlab_gui.models.editor import EditorModel
 from thzlab_gui.models.search import SearchModel
 from thzlab_gui.models.tables import GroupGrid, TablesModel
 from thzlab_gui.models.thumbnails import Thumbnails
@@ -52,7 +52,7 @@ def test_days_are_named_as_people_say_them():
     assert day_label(date(2025, 11, 3), today) == "3 ноября 2025"
 
 
-def test_photos_become_a_draft_in_the_background(app, journal, photo):
+def test_photos_become_an_entry_in_the_background(app, journal, photo):
     model, search, queue, inbox = models(journal)
     entries = EntryListModel(model, search)
     photos = [
@@ -70,9 +70,9 @@ def test_photos_become_a_draft_in_the_background(app, journal, photo):
     assert journal.entry(made).status is Status.DIGITIZING
     wait_until(lambda: queue.pending == 0)
 
-    draft = journal.entry(made)
-    assert draft.status is Status.DRAFT
-    assert len(draft.images) == 2
+    read = journal.entry(made)
+    assert read.status is Status.READY
+    assert len(read.images) == 2
     assert entries.total == 1
     rows = [entries.row_at(entries.index(i)) for i in range(entries.rowCount())]
     assert isinstance(rows[0], DayRow) and isinstance(rows[1], EntryRow)
@@ -92,51 +92,42 @@ def test_photos_sent_together_become_the_entries_the_model_finds(
     wait_until(lambda: queue.pending == 0)
 
     (item,) = queue.items
-    assert item.drafts[0] == made and len(item.drafts) == 3
-    drafts = [journal.entry(i) for i in item.drafts]
-    assert {d.status for d in drafts} == {Status.DRAFT}
-    assert [len(d.images) for d in drafts] == [1, 1, 1]  # each its own photo
+    assert item.entries[0] == made and len(item.entries) == 3
+    read = [journal.entry(i) for i in item.entries]
+    assert {e.status for e in read} == {Status.READY}
+    assert [len(e.images) for e in read] == [1, 1, 1]  # each its own photo
 
 
-def test_review_edits_accepts_and_goes_to_the_next_draft(
-    app, journal, photo, monkeypatch
-):
-    days = NewDays()
-    monkeypatch.setattr(journal, "_digitizer", lambda provider: days)
+def test_the_editor_corrects_what_the_model_read_and_saves_it(app, journal, photo):
     model, search, queue, inbox = models(journal)
-    inbox.import_paths(
-        [photo(f"{i}.jpg", datetime(2026, 12, 8, 10 + i)) for i in range(2)]
-    )
-    first, second = [inbox.digitize([item]) for item in list(inbox.items)]
+    inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
+    entry_id = inbox.digitize(inbox.items)
     wait_until(lambda: queue.pending == 0)
-    review = ReviewModel(model, queue)
+    editor = EditorModel(model, queue)
 
-    review.open_drafts(first)
-    assert review.entry.id == first and review.count == 2 and review.drafts
-    review.edit(body=review.entry.body.replace("⟦?41⟧", "41"), title="IV №4")
-    assert review.dirty
-    review.accept()
+    editor.open_entry(entry_id)
+    editor.edit(body=editor.entry.body.replace("⟦?41⟧", "41"), title="IV №4")
+    assert editor.dirty
+    editor.save()
 
-    accepted = journal.entry(first)
-    assert accepted.status is Status.REVIEWED
-    assert accepted.title == "IV №4" and not accepted.doubts
-    assert review.entry.id == second
-    review.accept()
-    assert review.entry is None and review.count == 0
+    saved = journal.entry(entry_id)
+    assert saved.status is Status.READY
+    assert saved.title == "IV №4" and not saved.doubts
+    assert editor.entry.id == entry_id and not editor.dirty
 
 
-def test_editing_an_entry_of_the_journal_saves_without_moving_on(app, journal):
+def test_an_entry_trashed_in_the_editor_closes_it(app, journal):
     model, search, queue, inbox = models(journal)
     entry = journal.new_entry("Заметка", "текст")
-    review = ReviewModel(model, queue)
+    editor = EditorModel(model, queue)
+    closed = []
+    editor.closed.connect(lambda: closed.append(True))
 
-    review.open_entry(entry.id)
-    assert not review.drafts
-    review.edit(body="другой текст")
-    review.accept()
+    editor.open_entry(entry.id)
+    editor.trash()
 
-    assert journal.entry(entry.id).body.strip() == "другой текст"
-    assert review.entry.id == entry.id and not review.dirty
+    assert closed and editor.entry is None
+    assert journal.count() == 0
 
 
 def test_redigitizing_proposes_without_saving(app, journal, photo):
@@ -144,19 +135,19 @@ def test_redigitizing_proposes_without_saving(app, journal, photo):
     inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
     entry_id = inbox.digitize(inbox.items)
     wait_until(lambda: queue.pending == 0)
-    review = ReviewModel(model, queue)
-    review.open_drafts(entry_id)
-    review.edit(body="исправлено")
+    editor = EditorModel(model, queue)
+    editor.open_entry(entry_id)
+    editor.edit(body="исправлено")
     proposals = []
-    review.proposed.connect(proposals.append)
+    editor.proposed.connect(proposals.append)
 
-    review.redigitize(hint="таблица в два столбца")
+    editor.redigitize(hint="таблица в два столбца")
     wait_until(lambda: proposals)
 
     assert "IV при 4.2 K" in proposals[0].body
-    assert review.entry.body == "исправлено"
-    review.take(proposals[0])
-    assert review.entry.body == proposals[0].body
+    assert editor.entry.body == "исправлено"
+    editor.take(proposals[0])
+    assert editor.entry.body == proposals[0].body
     assert journal.attempts(entry_id)[-1].hint == "таблица в два столбца"
 
 
@@ -233,18 +224,15 @@ def test_the_queue_pauses_resumes_stops_and_retries(app, journal, photo, monkeyp
     assert queue.interrupted() == [late]
     queue.retry_failed()
     wait_until(lambda: queue.pending == 0)
-    assert journal.entry(late).status is Status.DRAFT
+    assert journal.entry(late).status is Status.READY
     assert queue.interrupted() == []
 
 
-def test_drafts_of_every_date_on_a_photo_join_the_review(
+def test_entries_of_every_date_on_a_photo_join_the_list(
     app, journal, photo, monkeypatch
 ):
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
     model, search, queue, inbox = models(journal)
-    review = ReviewModel(model, queue)
-    review.open_drafts()
-    assert review.entry is None
     entries = EntryListModel(model, search)
     inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
 
@@ -252,9 +240,9 @@ def test_drafts_of_every_date_on_a_photo_join_the_review(
     wait_until(lambda: queue.pending == 0)
 
     (item,) = queue.items
-    assert item.drafts[0] == entry_id and len(item.drafts) == 2
-    assert review.entry.id == entry_id and review.count == 2
+    assert item.entries[0] == entry_id and len(item.entries) == 2
     assert entries.total == 2
+    assert set(entries.entry_ids()) == set(item.entries)
 
 
 def test_a_long_list_is_read_as_it_scrolls_down(app, journal, monkeypatch):
@@ -320,29 +308,29 @@ def test_a_reading_of_a_day_the_journal_has_joins_its_entry(app, journal, photo)
     wait_until(lambda: queue.pending == 0)
 
     (item,) = queue.items
-    assert item.entry_id == second and item.drafts == (first,)
+    assert item.entry_id == second and item.entries == (first,)
     assert item.shown == first
     assert told[-1].changed == (first,) and told[-1].removed == (second,)
     assert entries.entry_ids() == [first]
     assert len(journal.entry(first).images) == 2
 
 
-def test_pages_of_its_day_joining_the_draft_under_review_are_kept(app, journal, photo):
-    """A person corrects today's draft while more photos of the day are read: they join
+def test_pages_of_its_day_joining_the_entry_edited_are_kept(app, journal, photo):
+    """A person corrects today's entry while more photos of the day are read: they join
     it, and saving the correction keeps them."""
     model, search, queue, inbox = models(journal)
     inbox.import_paths([photo("a.jpg", datetime(2026, 12, 8, 10))])
     first = inbox.digitize(inbox.items)
     wait_until(lambda: queue.pending == 0)
-    review = ReviewModel(model, queue)
-    review.open_drafts(first)
-    review.edit(title="Правка")
+    editor = EditorModel(model, queue)
+    editor.open_entry(first)
+    editor.edit(title="Правка")
     inbox.import_paths([photo("b.jpg", datetime(2026, 12, 8, 12))])
 
     inbox.digitize(inbox.items)
     wait_until(lambda: queue.pending == 0)
 
-    assert review.entry.title == "Правка" and len(review.entry.images) == 2
-    review.save()
+    assert editor.entry.title == "Правка" and len(editor.entry.images) == 2
+    editor.save()
     saved = journal.entry(first)
     assert saved.title == "Правка" and len(saved.images) == 2

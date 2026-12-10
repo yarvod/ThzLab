@@ -1,5 +1,5 @@
-"""The journal's folders: entries (`entry.md`, `data.json`, `pages/`, `digitized.json`,
-`.history/`), the inbox and `.trash/`.
+"""The journal's folders: entries (`entry.md`, `data.json`, `pages/`, `photos/`,
+`digitized.json`, `.history/`), the inbox and `.trash/`.
 
 `entry.md` is YAML front matter in a fixed order of fields, then the Markdown body.
 `data.json` is derived from it on every write and never read back.
@@ -30,6 +30,7 @@ ENTRY_FILE = "entry.md"
 DATA_FILE = "data.json"
 DIGITIZED_FILE = "digitized.json"
 PAGES = "pages"
+PHOTOS = "photos"  # the set-up, a device, a screen: no pages, never read into text
 HISTORY = ".history"
 
 # The front matter's fields in the order they are written
@@ -43,6 +44,7 @@ FIELDS = (
     "tags",
     "attachments",
     "images",
+    "photos",
     "rotations",
     "summary",
 )
@@ -97,34 +99,53 @@ class FileStore:
         return self._entries / entry_id / ENTRY_FILE
 
     def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
-        return self._put_pages(entry_id, files, shutil.move)
+        return self._put(entry_id, files, shutil.move, PAGES, "p")
 
     def copy_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
-        return self._put_pages(entry_id, files, shutil.copy2)
+        return self._put(entry_id, files, shutil.copy2, PAGES, "p")
 
-    def _put_pages(self, entry_id: str, files: Sequence[Path], put) -> tuple[str, ...]:
-        """Photos into the entry's `pages/` as p1, p2…, after those it has."""
-        pages = self.entry_dir(entry_id) / PAGES
-        pages.mkdir(parents=True, exist_ok=True)
-        taken = [int(p.stem[1:]) for p in pages.iterdir() if p.stem[1:].isdigit()]
+    def add_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        return self._put(entry_id, files, shutil.move, PHOTOS, "f")
+
+    def copy_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+        return self._put(entry_id, files, shutil.copy2, PHOTOS, "f")
+
+    def _put(
+        self, entry_id: str, files: Sequence[Path], put, kind: str, letter: str
+    ) -> tuple[str, ...]:
+        """Pictures into the entry's `pages/` (p1, p2…) or `photos/` (f1, f2…), after
+        those it has there."""
+        folder = self.entry_dir(entry_id) / kind
+        folder.mkdir(parents=True, exist_ok=True)
+        taken = [int(p.stem[1:]) for p in folder.iterdir() if p.stem[1:].isdigit()]
         number = max(taken, default=0)
         names = []
         for source in files:
             number += 1
-            target = pages / f"p{number}{source.suffix.lower()}"
+            target = folder / f"{letter}{number}{source.suffix.lower()}"
             put(source, target)
-            names.append(f"{PAGES}/{target.name}")
+            names.append(f"{kind}/{target.name}")
         return tuple(names)
 
-    def remove_pages(self, entry_id: str, images: Sequence[str]) -> None:
+    def remove_pictures(self, entry_id: str, images: Sequence[str]) -> None:
         folder = self.entry_dir(entry_id)
         for image in images:
             (folder / image).unlink()
 
-    def page_files(self) -> list[Path]:
+    def trash_picture(self, entry_id: str, image: str) -> None:
+        target = unique(self._root / TRASH / ENTRIES / entry_id / image)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(self.entry_dir(entry_id) / image, target)
+
+    def picture_files(self) -> list[Path]:
         if not self._entries.is_dir():
             return []
-        return [p for p in self._entries.glob(f"*/{PAGES}/*") if is_image(p)]
+        return [
+            p
+            for kind in (PAGES, PHOTOS)
+            for p in self._entries.glob(f"*/{kind}/*")
+            if is_image(p)
+        ]
 
     def attempts(self, entry_id: str) -> list[Attempt]:
         file = self.entry_dir(entry_id) / DIGITIZED_FILE
@@ -247,16 +268,28 @@ def parse_entry(entry_id: str, text: str, modified: datetime) -> Entry:
             date=_date(meta.get("date")),
             created=_datetime(meta.get("created"), modified),
             updated=_datetime(meta.get("updated"), modified),
-            status=Status(meta.get("status") or Status.REVIEWED),
+            status=_status(meta.get("status")),
             tags=_strings(meta.get("tags")),
             attachments=_strings(meta.get("attachments")),
             images=_strings(meta.get("images")),
+            photos=_strings(meta.get("photos")),
             rotations=_rotations(meta.get("rotations")),
             summary=str(meta.get("summary") or ""),
             body=body,
         )
     except (TypeError, ValueError) as error:
         raise BrokenEntry(entry_id, f"front matter: {error}") from error
+
+
+# Statuses of entries written while what the model read waited for a person to accept
+# it (up to 0.0.1-beta.7): a draft and an accepted entry are alike now
+_EARLIER_STATUSES = {"draft": Status.READY, "reviewed": Status.READY}
+
+
+def _status(value) -> Status:
+    if not value:
+        return Status.READY
+    return _EARLIER_STATUSES.get(value) or Status(value)
 
 
 def derived_data(entry: Entry) -> dict:

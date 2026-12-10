@@ -1,8 +1,7 @@
-"""The review, the main screen: the photographed pages on the left, what the model read on
-the right to correct — its doubts lit, F8 to the next — and the metadata it filled in.
-Above them, what the model found of the pages: one missing after them or before them,
-another order of them, a reading out of date. Accept (Ctrl+Enter) keeps the entry and
-opens the next draft."""
+"""The editor: the photographed pages on the left, the entry's text on the right to
+correct — the model's doubts lit, F8 to the next — and the metadata it filled in. Above
+them, what the model found of the pages: one missing after them or before them, another
+order of them, a reading out of date. Ctrl+S saves."""
 
 from __future__ import annotations
 
@@ -36,7 +35,7 @@ from thzlab_gui import settings, theme
 from thzlab_gui.models.entries import long_date
 from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.navigation import NavigationModel
-from thzlab_gui.models.review import ReviewModel
+from thzlab_gui.models.editor import EditorModel
 from thzlab_gui.models.thumbnails import PAGE_SIZE, Thumbnails
 from thzlab_gui.render import mermaid_script, render
 from thzlab_gui.views.photo_picker import choose_pages
@@ -45,7 +44,7 @@ from thzlab_gui.widgets.chips import ChipInput
 from thzlab_gui.widgets.image_viewer import PageViewer
 from thzlab_gui.widgets.markdown_editor import MarkdownEditor
 
-SPLITTER = "review"
+SPLITTER = "editor"
 NO_DATE = "без даты"
 DATE_TIP = "Дата, написанная на странице. Поправить — на вкладке «Метаданные»."
 NO_DATE_TIP = (
@@ -54,11 +53,11 @@ NO_DATE_TIP = (
     "Дату можно и вписать на вкладке «Метаданные»."
 )
 JOIN_TIP = (
-    "Продолжение другой записи: фото и текст этого черновика добавятся к ней,\n"
-    "она прочтётся заново со всеми страницами, а черновик уйдёт в корзину журнала."
+    "Продолжение другой записи: фото и текст этой записи добавятся к ней,\n"
+    "она прочтётся заново со всеми страницами, а эта уйдёт в корзину журнала."
 )
 NO_CANDIDATES = "Нет записей, снятых в те же дни"
-NEW_TAG = "Такого тега в журнале ещё нет: он появится, когда вы примете запись."
+NEW_TAG = "Такого тега в журнале ещё нет: он появится, когда вы сохраните запись."
 STALE = (
     "Страницы менялись после того, как модель их прочла (добавлены, убраны или "
     "переставлены): распознайте заново, чтобы она прочла их все по порядку."
@@ -137,7 +136,7 @@ def found_text(entry: Entry, found: Sequence[DigitizedEntry]) -> tuple[str, str]
 class _Metadata(QWidget):
     """The form of what the model read about the pages: a person corrects it here."""
 
-    def __init__(self, model: ReviewModel, navigation: NavigationModel):
+    def __init__(self, model: EditorModel, navigation: NavigationModel):
         super().__init__()
         self._model = model
         self._navigation = navigation
@@ -215,7 +214,7 @@ class _Notes(QWidget):
         for note in notes:
             label = QLabel(note.text)
             label.setWordWrap(True)
-            label.setProperty("banner", "draft")
+            label.setProperty("banner", "note")
             button = QPushButton(note.action)
             button.clicked.connect(lambda _=False, k=note.kind: self.acted.emit(k))
             row = QWidget()
@@ -228,14 +227,14 @@ class _Notes(QWidget):
         self.setVisible(bool(notes))
 
 
-class ReviewView(QWidget):
+class EditorView(QWidget):
     back_requested = Signal()
     attempts_requested = Signal(str)  # what the model was told and answered
     page_removed = Signal(bool)  # whether the photo went back to the inbox
 
     def __init__(
         self,
-        model: ReviewModel,
+        model: EditorModel,
         journal: JournalModel,
         navigation: NavigationModel,
         thumbnails: Thumbnails,
@@ -253,8 +252,8 @@ class ReviewView(QWidget):
         back = QPushButton(theme.icon("arrow-left"), "Назад")
         back.setProperty("flat", "true")
         back.clicked.connect(self.leave)
-        self._position = QLabel()
-        self._position.setProperty("role", "heading")
+        heading = QLabel("Правка записи")
+        heading.setProperty("role", "heading")
         self._date = QToolButton()
         self._date.setAutoRaise(True)
         self._date.setIcon(theme.icon("calendar-month-outline"))
@@ -275,7 +274,7 @@ class ReviewView(QWidget):
         top.setContentsMargins(10, 8, 14, 8)
         top.addWidget(back)
         top.addSpacing(8)
-        top.addWidget(self._position)
+        top.addWidget(heading)
         top.addSpacing(10)
         top.addWidget(self._date)
         top.addWidget(self._found)
@@ -291,6 +290,7 @@ class ReviewView(QWidget):
         self.pages.moved.connect(model.move_page)
         self.pages.rotated.connect(model.rotate_page)
         self.pages.removed.connect(self._remove_page)
+        self.pages.retyped.connect(model.page_to_photo)
         self.pages.add_requested.connect(self._add_pages)
         thumbnails.ready.connect(self.pages.picture_ready)
         self.notes = _Notes()
@@ -360,12 +360,9 @@ class ReviewView(QWidget):
         trash.clicked.connect(self._trash)
         self._waiting = QLabel("Модель читает страницы заново…")
         self._waiting.setProperty("role", "muted")
-        self._save = QPushButton("Сохранить черновик")
-        self._save.setToolTip("Ctrl+S")
-        self._save.clicked.connect(model.save)
-        self.accept_button = QPushButton()
-        self.accept_button.setProperty("accent", "true")
-        self.accept_button.clicked.connect(model.accept)
+        self.save_button = QPushButton("✓ Сохранить  Ctrl+S")
+        self.save_button.setProperty("accent", "true")
+        self.save_button.clicked.connect(model.save)
         bottom = QHBoxLayout()
         bottom.setContentsMargins(12, 8, 12, 8)
         bottom.addWidget(self._redigitize)
@@ -374,47 +371,19 @@ class ReviewView(QWidget):
         bottom.addSpacing(10)
         bottom.addWidget(self._waiting)
         bottom.addStretch(1)
-        bottom.addWidget(self._save)
-        bottom.addWidget(self.accept_button)
+        bottom.addWidget(self.save_button)
         bottom_bar = QWidget()
         bottom_bar.setProperty("bar", "footer")
         bottom_bar.setLayout(bottom)
 
-        work = QWidget()
-        work_layout = QVBoxLayout(work)
-        work_layout.setContentsMargins(0, 0, 0, 0)
-        work_layout.setSpacing(0)
-        work_layout.addWidget(top_bar)
-        work_layout.addWidget(self.notes)
-        work_layout.addWidget(self._splitter, 1)
-        work_layout.addWidget(bottom_bar)
-        done = QWidget()
-        done_layout = QVBoxLayout(done)
-        done_label = QLabel("Всё проверено ✓")
-        done_label.setProperty("role", "title")
-        done_label.setAlignment(Qt.AlignCenter)
-        hint = QLabel(
-            "Черновиков нет: новые появятся, когда модель прочтёт фото инбокса."
-        )
-        hint.setProperty("role", "muted")
-        hint.setAlignment(Qt.AlignCenter)
-        to_entries = QPushButton("К записям")
-        to_entries.clicked.connect(self.back_requested)
-        done_layout.addStretch(1)
-        done_layout.addWidget(done_label)
-        done_layout.addWidget(hint)
-        done_layout.addWidget(to_entries, 0, Qt.AlignCenter)
-        done_layout.addStretch(1)
-        self._stack = QStackedWidget()
-        self._stack.addWidget(done)
-        self._stack.addWidget(work)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._stack)
-
+        layout.setSpacing(0)
+        layout.addWidget(top_bar)
+        layout.addWidget(self.notes)
+        layout.addWidget(self._splitter, 1)
+        layout.addWidget(bottom_bar)
         for keys, slot in (
-            (QKeySequence(Qt.CTRL | Qt.Key_Return), model.accept),
-            (QKeySequence(Qt.CTRL | Qt.Key_Enter), model.accept),
             (QKeySequence.Save, model.save),
             (QKeySequence(Qt.CTRL | Qt.SHIFT | Qt.Key_V), self._mode.toggle),
             (QKeySequence(Qt.Key_F8), self._next_doubt),
@@ -425,7 +394,6 @@ class ReviewView(QWidget):
             shortcut.activated.connect(slot)
 
         model.opened.connect(self._opened)
-        model.counted.connect(self._show_position)
         model.edited.connect(self._edited)
         model.proposed.connect(self._proposed)
         model.redigitize_failed.connect(self._redigitize_failed)
@@ -449,14 +417,8 @@ class ReviewView(QWidget):
 
     def _opened(self) -> None:
         entry = self.model.entry
-        self._stack.setCurrentIndex(1 if entry else 0)
         if entry is None:
             return
-        self._show_position()
-        self.accept_button.setText(
-            "✓ Принять  Ctrl+↵" if self.model.drafts else "✓ Сохранить  Ctrl+↵"
-        )
-        self._save.setVisible(self.model.drafts)
         self._show_attempt()
         self._show_pages(entry)
         self.editor.set_text(entry.body)
@@ -478,13 +440,6 @@ class ReviewView(QWidget):
         if self.model.entry is not None:
             self.attempts_requested.emit(self.model.entry.id)
 
-    def _show_position(self) -> None:
-        self._position.setText(
-            f"Проверка {self.model.position} из {self.model.count}"
-            if self.model.drafts
-            else "Правка записи"
-        )
-
     def _edited(self) -> None:
         entry = self.model.entry
         if entry is None:
@@ -493,7 +448,7 @@ class ReviewView(QWidget):
         self._show_date(entry)
         count = self.editor.doubt_count()
         self._doubts.setText(f"⚠ {count}" if count else "")
-        self._save.setEnabled(self.model.dirty)
+        self.save_button.setEnabled(self.model.dirty)
         self._join.setVisible(self.model.may_join)
         self.notes.show_notes(notes_for(entry, self.model.notes(), self.model.may_join))
         self._waiting.setVisible(self.model.waiting)

@@ -1,5 +1,6 @@
-"""The window's flows on a journal read by the simulated model: photos in, the draft
-reviewed beside them, accepted, found; the sidebar, the tables, the settings."""
+"""The window's flows on a journal read by the simulated model: photos in, read straight
+into the journal, corrected beside them, found; the sidebar, the tables, the settings.
+"""
 
 import csv
 import shutil
@@ -50,9 +51,9 @@ from thzlab_gui.models.journal import JournalModel
 from thzlab_gui.models.providers import ProvidersModel
 from thzlab_gui.models.update_check import UpdateCheck
 from thzlab_gui.screens import Screen
-from thzlab_gui.views import entry_view, photo_picker, review_view
+from thzlab_gui.views import editor_view, entry_view, photo_picker
 from thzlab_gui.views.attempts_view import attempt_title
-from thzlab_gui.views.entry_view import REPORTS_TAB
+from thzlab_gui.views.entry_view import PHOTOS_TAB, REPORTS_TAB
 from thzlab_gui.views.report_view import Report, ReportView
 from thzlab_gui.widgets.image_viewer import ImageViewer
 from thzlab_gui.widgets.html_view import TextView
@@ -141,47 +142,52 @@ def test_the_inbox_sends_every_photo_or_those_chosen(
     assert window.inbox.count == 0 and len(window.entries.entry_ids()) == 2
 
 
-def test_tags_the_journal_has_not_are_marked_on_review(window, journal, photo):
+def edit_newest(window) -> editor_view.EditorView:
+    """The editor on the newest entry, as the entry's «Править» opens it."""
+    window.entry_view.edit_requested.emit(window.entries.entry_ids()[0])
+    return window.editor_view
+
+
+def test_tags_the_journal_has_not_are_marked_in_the_editor(window, journal, photo):
     journal.update_info(replace(journal.info, model_tags=True, model_tags_limit=2))
     journal.add_tag("sis")
     digitized(window, photo)
-    window.sidebar.open_place("review")
-    tags = window.review_view.metadata.tags
+    tags = edit_newest(window).metadata.tags
     assert tags.values == ("sis", "iv")
-    assert tags.marked == {"iv"}  # the model made it
+    assert tags.marked == set()  # the model's tag is the journal's at once
 
-    tags.remove("iv")
-    assert tags.marked == set()
     tags.add("Шум ПЧ")
-    assert tags.marked == {"шум-пч"}  # typed by a person, new to the journal too
+    assert tags.marked == {"шум-пч"}  # typed by a person, new to the journal
 
 
-def test_photos_to_a_reviewed_entry_found_by_search(window, journal, photo):
+def test_photos_straight_into_the_journal_corrected_and_found(window, journal, photo):
     digitized(window, photo)
-    assert window.navigation.drafts == 1
     assert window.inbox.count == 0
+    (made,) = window.entries.entry_ids()
+    assert journal.entry(made).status is Status.READY  # in the journal, unasked
+    assert window.statusBar().currentMessage().startswith("Модель прочла страницы")
+    assert window.sidebar.place("review") is None  # nothing waits to be accepted
+    assert window.screens[Screen.INBOX].isAncestorOf(window.queue_view)
 
-    window.sidebar.open_place("review")
-    assert window.screen is Screen.REVIEW
-    review = window.review_view
-    assert review.model.entry.status is Status.DRAFT
-    assert "⟦?41⟧" in review.editor.toPlainText()
-    assert review.editor.textCursor().selectedText() == "⟦?41⟧"  # the first doubt
-    assert review.editor.unmark_doubt()
-    assert review.editor.doubt_count() == 0
-    review.metadata.title.setText("IV смесителя №4, 4.2 K")
-    review.metadata.title.textEdited.emit("IV смесителя №4, 4.2 K")
-    assert review.model.dirty
+    editor = edit_newest(window)
+    assert window.screen is Screen.EDITOR
+    assert "⟦?41⟧" in editor.editor.toPlainText()
+    assert editor.editor.textCursor().selectedText() == "⟦?41⟧"  # the first doubt
+    assert editor.editor.unmark_doubt()
+    assert editor.editor.doubt_count() == 0
+    editor.metadata.title.setText("IV смесителя №4, 4.2 K")
+    editor.metadata.title.textEdited.emit("IV смесителя №4, 4.2 K")
+    assert editor.model.dirty
 
-    review.accept_button.click()
+    editor.save_button.click()
 
     entry = journal.search("")[0].entry
-    assert entry.status is Status.REVIEWED
+    assert entry.status is Status.READY
     assert entry.title == "IV смесителя №4, 4.2 K" and entry.doubts == 0
-    assert window.navigation.drafts == 0
-    assert review.model.entry is None  # nothing left to review
+    assert not editor.model.dirty
 
-    window.show_screen(Screen.ENTRIES)
+    editor.back_requested.emit()
+    assert window.screen is Screen.ENTRIES
     window.search.set_text("смесит")
     assert window.entries.entry_ids() == [entry.id]
     window.entry_list.select(entry.id)
@@ -219,14 +225,14 @@ def test_editing_an_entry_and_coming_back(window, journal):
     window.entry_list.select(entry.id)
 
     window.entry_view.edit_requested.emit(entry.id)
-    assert window.screen is Screen.REVIEW
-    review = window.review_view
-    review.editor.selectAll()
-    QTest.keyClicks(review.editor, "new text")  # QTest types ASCII only
-    QTest.keyClick(review.editor, Qt.Key_Return, Qt.ControlModifier)
+    assert window.screen is Screen.EDITOR
+    editor = window.editor_view
+    editor.editor.selectAll()
+    QTest.keyClicks(editor.editor, "new text")  # QTest types ASCII only
+    QTest.keyClick(editor.editor, Qt.Key_S, Qt.ControlModifier)
 
     assert journal.entry(entry.id).body.strip() == "new text"
-    review.back_requested.emit()
+    editor.back_requested.emit()
     assert window.screen is Screen.ENTRIES
     assert window.entry_list.current == entry.id
 
@@ -413,7 +419,7 @@ def listed(window) -> dict:
     return {row.entry.id: row.entry for row in rows if isinstance(row, EntryRow)}
 
 
-def test_drafts_the_bot_made_reach_the_window(app, journal, photo):
+def test_entries_the_bot_read_reach_the_window(app, journal, photo):
     window = opened(journal)
     bot_process = open_journal(
         journal.root, simulate=True
@@ -423,16 +429,16 @@ def test_drafts_the_bot_made_reach_the_window(app, journal, photo):
             [photo("p.jpg", datetime(2026, 12, 8, 14, 30))]
         )
         entry = bot_process.create_entry(added)
-        drafts = bot_process.digitize(entry.id)
+        read = bot_process.digitize(entry.id)
         # The watcher of entries/ finds nothing new: the bot's process indexed them
         window.journal.sync()
         assert entry.id not in listed(window)
 
-        window.bot.told.emit(Read("alice_lab", [draft.id for draft in drafts]))
+        window.bot.told.emit(Read("alice_lab", [made.id for made in read]))
 
-        assert all(listed(window)[d.id].status is Status.DRAFT for d in drafts)
+        assert all(listed(window)[e.id].status is Status.READY for e in read)
         assert window.statusBar().currentMessage() == (
-            f"Бот: от @alice_lab черновиков {len(drafts)}"
+            f"Бот: от @alice_lab записей {len(read)}"
         )
     finally:
         bot_process.close()
@@ -495,17 +501,17 @@ def test_the_log_tells_what_the_model_was_sent_and_answered(app, journal, photo)
         closed(again)
 
 
-def test_the_models_answers_open_from_the_entry_and_the_review(window, photo):
+def test_the_models_answers_open_from_the_entry_and_the_editor(window, photo):
     digitized(window, photo)
-    window.sidebar.open_place("review")
-    draft = window.review_view.model.entry
-    assert window.review_view._attempt.isVisible()
+    editor = edit_newest(window)
+    entry = editor.model.entry
+    assert editor._attempt.isVisible()
     shown = []
-    window.review_view.attempts_requested.connect(shown.append)
-    window.review_view._attempt.click()
-    assert shown == [draft.id]
+    editor.attempts_requested.connect(shown.append)
+    editor._attempt.click()
+    assert shown == [entry.id]
 
-    dialog = window.show_attempts(draft.id)
+    dialog = window.show_attempts(entry.id)
     assert dialog.list.count() == 1
     assert "IV-кривые смесителя №4" in dialog.raw.toPlainText()
     assert '"summary"' in dialog.read.toPlainText()
@@ -520,28 +526,25 @@ def test_a_reading_in_parts_shows_each_part(window, journal, photo, monkeypatch)
     monkeypatch.setattr(journal_module, "PAGES_PER_READING", 1)
     digitized(window, photo, count=2)
     (item,) = window.queue.items
-    for part, draft_id in enumerate(item.drafts, 1):  # a draft of each photo
-        dialog = window.show_attempts(draft_id)
+    for part, entry_id in enumerate(item.entries, 1):  # an entry of each photo
+        dialog = window.show_attempts(entry_id)
         assert dialog.list.count() == 1  # the part that read its photo
         assert dialog.list.item(0).text() == attempt_title(
-            journal.attempts(draft_id)[0]
+            journal.attempts(entry_id)[0]
         )
         assert f"часть {part} из 2" in dialog.list.item(0).text()
         dialog.reject()
 
 
-def test_the_review_says_the_drafts_date_and_which_entry_of_its_photos_it_is(
+def test_the_editor_says_the_entrys_date_and_which_entry_of_its_photos_it_is(
     window, journal, photo, monkeypatch
 ):
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
     digitized(window, photo, count=1)
-    window.sidebar.open_place("review")
-    review = window.review_view
-    assert review.model.count == 2
+    review = window.editor_view
     shown = {}
-    for _ in range(2):  # the drafts in either order; the second stays open
-        if shown:
-            review.accept_button.click()
+    for entry_id in window.entries.entry_ids():  # the newest last: it stays open
+        window.edit_entry(entry_id)
         shown[review.model.entry.date] = (
             review._date.text(),
             review._found.text(),
@@ -828,43 +831,77 @@ def test_photos_dropped_on_an_entry_become_its_pages_never_the_inboxs(window, ph
     assert window.inbox.count == 0
 
 
+def test_photos_of_the_set_up_dropped_on_the_photos_tab_stay_photos(window, photo):
+    """On the tab of photos, photos dropped are the entry's photos of the set-up: the
+    model never reads them. One that is a page becomes a page, and back."""
+    journal = window.journal.journal
+    entry = window.journal.new_entry("IV", "## IV")
+    window.entry_list.select(entry.id)
+    view = window.entry_view
+    view.tabs.setCurrentIndex(PHOTOS_TAB)
+    assert view.tabs.tabText(PHOTOS_TAB) == "Фото"
+    setup = photo("setup.jpg", datetime(2026, 12, 8, 14, 30))
+    target = view._photos.viewer.viewport()
+
+    mime = dragged(target, [setup])
+    assert view.drop_hint.text() == (
+        "Отпустите: фото (1) — к фото установки (модель их не читает)"
+    )
+    dropped(target, mime)
+    wait_until(lambda: journal.entry(entry.id).photos == ("photos/f1.jpg",))
+    assert journal.entry(entry.id).images == ()
+    assert view.tabs.tabText(PHOTOS_TAB) == "Фото (1)"
+    assert view._photos.pages == [journal.page_path(entry.id, "photos/f1.jpg")]
+    assert "Фото установки добавлено: 1" in window.statusBar().currentMessage()
+
+    view._photos._retype.click()  # it is a page
+    assert journal.entry(entry.id).images == ("pages/p1.jpg",)
+    assert journal.entry(entry.id).photos == ()
+    assert view._original.pages == [journal.page_path(entry.id, "pages/p1.jpg")]
+
+    view._original._retype.click()  # no, a photo of the set-up after all
+    assert journal.entry(entry.id).photos == ("photos/f1.jpg",)
+    view._photos._remove.click()
+    assert journal.entry(entry.id).photos == ()
+    assert view.tabs.tabText(PHOTOS_TAB) == "Фото"
+
+
 def test_pages_dropped_on_an_entry_are_read_when_a_person_asks(
     window, journal, photo, monkeypatch
 ):
     """A page photographed later joins the entry as it is, its text kept; read again
-    when a person asks, over all its pages, a date beginning on the new page becomes a
-    draft of its own."""
+    when a person asks, over all its pages, a date beginning on the new page becomes an
+    entry of its own."""
     digitized(window, photo, count=1)
-    (draft,) = window.entries.entry_ids()
+    (made,) = window.entries.entry_ids()
     window.show_screen(Screen.ENTRIES)
-    window.entry_list.select(draft)
+    window.entry_list.select(made)
     view = window.entry_view
-    body = journal.entry(draft).body
+    body = journal.entry(made).body
     later = photo("later.jpg", datetime(2026, 12, 9, 10, 0))
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
     shown = []
     monkeypatch.setattr(
-        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 1
+        editor_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 1
     )
 
     dropped(view._text.viewport(), dragged(view._text.viewport(), [later]))
-    wait_until(lambda: len(journal.entry(draft).images) == 2)
+    wait_until(lambda: len(journal.entry(made).images) == 2)
 
-    entry = journal.entry(draft)
+    entry = journal.entry(made)
     assert entry.images == ("pages/p1.jpg", "pages/p2.jpg") and entry.body == body
     assert window.inbox.count == 0 and window.queue.pending == 0
     assert window.screen is Screen.ENTRIES and shown == []
 
-    view.redigitize_requested.emit(draft)
+    view.redigitize_requested.emit(made)
     wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
-    assert window.screen is Screen.REVIEW and window.review.entry.id == draft
+    assert window.screen is Screen.EDITOR and window.editor.entry.id == made
     assert len(shown) == 1  # the proposal over both pages
-    assert window.review.count == 2  # the new date's draft joined the review
     dates = {journal.entry(i).date for i in window.entries.entry_ids()}
     assert dates == {date(2026, 12, 8), date(2026, 12, 9)}
 
 
-def test_a_draft_with_no_date_joins_the_entry_it_goes_on_from(
+def test_an_entry_with_no_date_joins_the_entry_it_goes_on_from(
     window, journal, photo, monkeypatch
 ):
     days = NewDays()  # the part read on a day of its own: else it joins at once
@@ -879,16 +916,15 @@ def test_a_draft_with_no_date_joins_the_entry_it_goes_on_from(
     (part,) = journal.digitize(part.id)
     journal.save(replace(part, date=None, body="продолжение\n"))
     window.journal.sync()
-    window.review.open_drafts(part.id)
-    window.show_screen(Screen.REVIEW)
-    review = window.review_view
+    window.edit_entry(part.id)
+    review = window.editor_view
     assert review._join.isVisible()
     review._fill_join()
     (action,) = [a for a in review._join_menu.actions() if a.text().startswith("8")]
     assert action.text() == "8 декабря 2026 — IV-кривые смесителя №4"
     shown = []
     monkeypatch.setattr(
-        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
+        editor_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
     )
 
     action.trigger()
@@ -914,22 +950,21 @@ class Shuffled(SimulatedDigitizer):
         return result
 
 
-def test_the_review_tells_what_the_model_found_of_the_pages(
+def test_the_editor_tells_what_the_model_found_of_the_pages(
     window, journal, photo, monkeypatch
 ):
     monkeypatch.setattr(journal, "_digitizer", lambda provider: Shuffled())
     digitized(window, photo)
-    window.sidebar.open_place("review")
-    review = window.review_view
+    review = edit_newest(window)
     entry_id = review.model.entry.id
-    # A new draft gets its photos in the order the model found
+    # A new entry gets its photos in the order the model found
     assert journal.entry(entry_id).images == ("pages/p2.jpg", "pages/p1.jpg")
     assert [n.kind for n in review.notes.shown] == ["goes_on"]
 
     # Read again, the model finds them the other way round once more
     shown = []
     monkeypatch.setattr(
-        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
+        editor_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
     )
     review.model.redigitize()
     wait_until(lambda: len(shown) == 1 and window.queue.pending == 0)
@@ -983,14 +1018,13 @@ def chosen_first(dialog) -> int:
     return dialog.result()
 
 
-def test_a_photo_given_by_mistake_is_taken_out_on_review_and_added_back(
+def test_a_photo_given_by_mistake_is_taken_out_in_the_editor_and_added_back(
     window, journal, photo, monkeypatch
 ):
     """Taken out, a photo no other entry has goes back to the inbox and the reading is
     out of date; added again from the inbox, the entry is read over its pages."""
     digitized(window, photo)
-    window.sidebar.open_place("review")
-    review = window.review_view
+    review = edit_newest(window)
     entry_id = review.model.entry.id
     review.pages.show_page(1)
     assert not review.pages._remove.isHidden() and not review.pages._add.isHidden()
@@ -1006,7 +1040,7 @@ def test_a_photo_given_by_mistake_is_taken_out_on_review_and_added_back(
 
     shown = []
     monkeypatch.setattr(
-        review_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
+        editor_view.ProposalDialog, "exec", lambda dialog: shown.append(dialog) or 0
     )
     monkeypatch.setattr(photo_picker.PhotoPicker, "exec", chosen_first)
     review.pages._add.click()
@@ -1088,10 +1122,11 @@ def test_a_page_turned_in_the_entry_stays_turned(window, journal, photo):
     assert original.viewer.rotation == 90
 
 
-def test_a_page_turned_on_review_keeps_what_a_person_changed(window, journal, photo):
+def test_a_page_turned_in_the_editor_keeps_what_a_person_changed(
+    window, journal, photo
+):
     digitized(window, photo, count=1)
-    window.sidebar.open_place("review")
-    review = window.review_view
+    review = edit_newest(window)
     entry_id = review.model.entry.id
     review.model.edit(title="Правка")
 

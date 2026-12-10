@@ -12,7 +12,7 @@ from thzlab_core.application import journal as journal_module
 from thzlab_core.application.errors import DigitizeError, JournalError, NotAJournal
 from thzlab_core.compose import find_journal, init_journal, open_journal
 from thzlab_core.domain.attachment import Kind
-from thzlab_core.domain.digitized import ReadingNotes, notes
+from thzlab_core.domain.digitized import ReadingNotes, last_reading, notes
 from thzlab_core.domain.entry import Status
 
 TAKEN = datetime(2026, 12, 8, 14, 31).astimezone()
@@ -82,7 +82,7 @@ def test_photos_of_an_entry_are_not_imported_again(journal, photo):
     assert entry.images == ("pages/p1.jpg",)
 
 
-def test_from_photos_to_an_accepted_entry(journal, photo):
+def test_from_photos_straight_into_the_journal(journal, photo):
     items = journal.add_to_inbox(
         [
             photo("a.jpg", TAKEN),
@@ -94,22 +94,16 @@ def test_from_photos_to_an_accepted_entry(journal, photo):
     assert entry.status is Status.DIGITIZING
     assert journal.inbox() == []
 
-    (draft,) = journal.digitize(entry.id)
-    assert draft.status is Status.DRAFT
-    assert draft.tags == ()  # the journal has no tags, and the model makes none
-    assert (
-        len(draft.tables) == 1 and len(draft.diagrams) == 1 and len(draft.doubts) == 1
-    )
-    assert journal.count("status:draft") == 1
+    (read,) = journal.digitize(entry.id)
+    assert read.status is Status.READY  # nobody has to accept it
+    assert read.tags == ()  # the journal has no tags, and the model makes none
+    assert len(read.tables) == 1 and len(read.diagrams) == 1 and len(read.doubts) == 1
+    assert journal.count("status:ready") == 1
+    assert journal.count("status:digitizing") == 0
     (attempt,) = journal.attempts(entry.id)
     assert attempt.model == "simulated"
-    assert attempt.answer.entries[0].title == draft.title
+    assert attempt.answer.entries[0].title == read.title
     assert '"entries"' in attempt.raw and "[photo 2: JPEG" in attempt.prompt
-
-    reviewed = journal.accept(entry.id)
-    assert reviewed.status is Status.REVIEWED
-    assert journal.count("status:draft") == 0
-    assert journal.count("status:reviewed") == 1
     assert len(items) == 2
 
 
@@ -205,9 +199,9 @@ def test_a_failed_model_marks_a_new_entry_failed(journal, photo, monkeypatch):
 
 def test_propose_leaves_the_entry_as_it_is(journal, photo):
     entry = digitized_entry(journal, photo)
-    edited = journal.save(replace(journal.accept(entry.id), body="правка\n"))
+    edited = journal.save(replace(entry, body="правка\n"))
     proposal = journal.propose(entry.id, hint="две колонки")
-    assert proposal.drafts == ()
+    assert proposal.others == ()
     assert proposal.entry.body != edited.body
     assert journal.entry(entry.id).body == "правка\n"
     assert [a.hint for a in journal.attempts(entry.id)] == ["", "две колонки"]
@@ -220,12 +214,12 @@ def test_one_photo_with_two_dates_makes_two_entries(journal, photo, monkeypatch)
     first, later = journal.digitize(entry.id)
     assert first.id == entry.id and first.date == date(2026, 12, 8)
     assert later.id != entry.id and later.date == date(2026, 12, 9)
-    assert later.status is Status.DRAFT and later.title == "Охлаждение криостата"
+    assert later.status is Status.READY and later.title == "Охлаждение криостата"
     assert later.images == ("pages/p1.jpg",)
     assert journal.page_path(later.id, later.images[0]).is_file()
     assert journal.page_path(entry.id, first.images[0]).is_file()
     assert [a.model for a in journal.attempts(later.id)] == ["simulated"]
-    assert journal.count("status:draft") == 2
+    assert journal.count("status:ready") == 2
     # Read again, each entry gets what the model read under its own date
     assert journal.propose(later.id).entry.title == "Охлаждение криостата"
     assert journal.propose(entry.id).entry.title == first.title
@@ -238,22 +232,22 @@ def test_reading_an_entry_again_makes_no_new_entries(journal, photo, monkeypatch
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
     entry = journal.create_entry(journal.add_to_inbox([photo("a.jpg", TAKEN)]))
     first, later = journal.digitize(entry.id)
-    journal.accept(first.id)
-    journal.save(replace(journal.accept(later.id), body="правка\n"))
+    journal.save(replace(later, body="правка\n"))
 
     (again,) = journal.digitize(later.id)
     assert again.id == later.id and again.title == "Охлаждение криостата"
-    assert again.status is Status.DRAFT and again.body != "правка\n"
-    assert journal.history(later.id)  # the reviewed text is kept
+    assert again.status is Status.READY and again.body != "правка\n"
+    assert journal.history(later.id)  # the text a person corrected is kept
     (again,) = journal.digitize(first.id)
     assert again.id == first.id and again.date == date(2026, 12, 8)
-    assert journal.propose(first.id).drafts == ()
+    assert journal.propose(first.id).others == ()
     assert journal.count() == 2
 
 
 def test_pages_added_later_are_read_with_the_others(journal, photo, monkeypatch):
     """A page photographed later joins the entry; read again, the entry is read over all
-    its pages, and a date that begins on the new page becomes a draft of its own, once."""
+    its pages, and a date that begins on the new page becomes an entry of its own, once.
+    """
     entry = digitized_entry(journal, photo, "a.jpg")
     (later,) = journal.add_to_inbox([photo("b.jpg", TAKEN + timedelta(days=1))])
 
@@ -269,15 +263,15 @@ def test_pages_added_later_are_read_with_the_others(journal, photo, monkeypatch)
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
     proposal = journal.propose(entry.id)
     assert proposal.entry.date == date(2026, 12, 8)
-    (new,) = proposal.drafts
-    assert new.date == date(2026, 12, 9) and new.status is Status.DRAFT
+    (new,) = proposal.others
+    assert new.date == date(2026, 12, 9) and new.status is Status.READY
     # Only the page it is on: a copy of the one added later
     assert new.images == ("pages/p1.jpg",)
     assert (
         journal.page_path(new.id, "pages/p1.jpg").read_bytes()
         == journal.page_path(entry.id, "pages/p2.jpg").read_bytes()
     )
-    assert journal.propose(entry.id).drafts == ()  # the new date has its entry now
+    assert journal.propose(entry.id).others == ()  # the new date has its entry now
     (again,) = journal.digitize(entry.id)
     assert journal.count() == 2
 
@@ -286,7 +280,7 @@ def test_a_part_joins_the_entry_it_goes_on_from(journal, photo):
     """Photos read apart cut an entry in two: the head of the second photo, before any
     date, joins the entry of the first."""
     whole = digitized_entry(journal, photo, "a.jpg", TAKEN)
-    whole = journal.save(replace(journal.accept(whole.id), tags=("iv",)))
+    whole = journal.save(replace(whole, tags=("iv",)))
     part = digitized_entry(
         journal, photo, "b.jpg", TAKEN + timedelta(minutes=2), day="2026-12-09"
     )
@@ -298,7 +292,11 @@ def test_a_part_joins_the_entry_it_goes_on_from(journal, photo):
     assert joined.images == ("pages/p1.jpg", "pages/p2.jpg")
     assert joined.body == whole.body.strip() + "\n\nпродолжение\n"
     assert joined.tags == ("iv", "cryo")
-    assert joined.status is Status.DRAFT  # what was added is checked again
+    assert joined.status is Status.READY
+    # The reading of the photo it brought: the joined entry is to be read again
+    assert journal.attempts(joined.id)[-1].pages == ["pages/p2.jpg"]
+    read = last_reading(journal.attempts(joined.id))
+    assert notes(joined, read).stale
     assert journal.entry(whole.id) == joined
     assert [h.entry.id for h in journal.search("")] == [whole.id]
     assert (journal.root / ".trash" / "entries" / part.id).is_dir()
@@ -316,16 +314,15 @@ def test_a_photo_an_entry_has_is_not_joined_twice(journal, photo, monkeypatch):
 
 def test_pages_of_a_day_sent_again_join_its_entry(journal, photo):
     """A day is one entry: photos of a day the journal has an entry of, sent to the
-    model apart, join that entry (a draft again, to check what came) instead of
-    making a second one of the day."""
-    first = journal.accept(digitized_entry(journal, photo, "a.jpg").id)
+    model apart, join that entry instead of making a second one of the day."""
+    first = digitized_entry(journal, photo, "a.jpg")
     later = photo("b.jpg", TAKEN + timedelta(hours=1), color=(1, 2, 3))
     items = journal.add_to_inbox([later])
     sent = journal.create_entry(items)
 
     (joined,) = journal.digitize(sent.id)
 
-    assert joined.id == first.id and joined.status is Status.DRAFT
+    assert joined.id == first.id and joined.status is Status.READY
     assert joined.images == ("pages/p1.jpg", "pages/p2.jpg")
     assert joined.body.count("## IV при 4.2 K") == 2  # its text and what was read
     assert journal.count() == 1
@@ -354,10 +351,133 @@ def test_a_new_date_on_a_page_added_later_joins_the_entry_of_that_day(
     journal.add_pages(entry.id, [photo("b.jpg", TAKEN + timedelta(days=1))])
     monkeypatch.setattr(journal, "_digitizer", lambda provider: SimulatedDigitizer(2))
 
-    (joined,) = journal.propose(entry.id).drafts
+    (joined,) = journal.propose(entry.id).others
 
     assert joined.id == ninth.id and joined.images == ("pages/p1.jpg",)
     assert journal.count() == 2
+
+
+class SetUp(SimulatedDigitizer):
+    """The model finds the last photos given no pages: photos of the set-up, of the
+    first entry (all of them, with `photos` None: no page at all, no date)."""
+
+    def __init__(self, photos: int | None = 1):
+        super().__init__()
+        self._photos = photos
+
+    def digitize(self, pages, context):
+        result = super().digitize(pages, context)
+        read = result.answer.entries[0]
+        count = len(pages) if self._photos is None else self._photos
+        read.pages = list(range(1, len(pages) - count + 1))
+        read.photos = list(range(len(pages) - count + 1, len(pages) + 1))
+        if self._photos is None:
+            read.date, read.markdown = None, "*фото установки: криостат*"
+        return result
+
+
+def test_photos_of_the_set_up_are_kept_with_the_entry_never_as_pages(
+    journal, photo, monkeypatch
+):
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SetUp())
+    items = journal.add_to_inbox(
+        [
+            photo("a.jpg", TAKEN),
+            photo("b.jpg", TAKEN + timedelta(minutes=1), color=(9, 9, 9)),
+            photo("setup.jpg", TAKEN + timedelta(minutes=2), color=(1, 2, 3)),
+        ]
+    )
+    sent = journal.create_entry(items)
+    journal.rotate_page(sent.id, "pages/p3.jpg", 90)  # turned before it was read
+
+    (read,) = journal.digitize(sent.id)
+
+    assert read.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert read.photos == ("photos/f1.jpg",)
+    assert read.rotation("photos/f1.jpg") == 90
+    assert journal.page_path(read.id, "photos/f1.jpg").is_file()
+    assert not journal.page_path(read.id, "pages/p3.jpg").exists()
+    reading = last_reading(journal.attempts(read.id))
+    assert reading[0].pages == ["pages/p1.jpg", "pages/p2.jpg", None]
+    assert notes(read, reading) == ReadingNotes()  # its pages are as read
+    assert journal.add_to_inbox([items[2].path]) == []  # the journal has it
+    assert journal.summary(read.id).image == "pages/p1.jpg"
+    # Read again, the model gets the pages only
+    seen = Seen()
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: seen)
+    journal.propose(read.id)
+    assert len(seen.pages) == 2
+
+
+def test_photos_with_no_page_join_the_entry_of_their_day(journal, photo, monkeypatch):
+    """Photos of the set-up sent alone (a caption says what they are) make no entry of
+    their own: they join the entry of the day as its photos."""
+    today = journal.new_entry("Сегодня", "утро\n")
+    monkeypatch.setattr(journal, "_digitizer", lambda provider: SetUp(None))
+    sent = journal.create_entry(journal.add_to_inbox([photo("setup.jpg", TAKEN)]))
+
+    (joined,) = journal.digitize(sent.id, hint="фото установки к сегодняшней записи")
+
+    assert joined.id == today.id
+    assert joined.images == () and joined.photos == ("photos/f1.jpg",)
+    assert joined.body == "утро\n\n*фото установки: криостат*\n"
+    assert journal.count() == 1
+    assert journal.summary(today.id).image == "photos/f1.jpg"  # its card shows it
+    # Its reading read no page of the entry: what the model said of its pages holds
+    assert journal.attempts(today.id) == []
+
+
+def test_photos_of_the_set_up_added_taken_out_and_retyped(journal, photo):
+    entry = digitized_entry(journal, photo, "a.jpg")
+    setup = photo("setup.jpg", TAKEN + timedelta(hours=1), color=(1, 2, 3))
+    device = photo("device.jpg", TAKEN + timedelta(hours=2), color=(4, 5, 6))
+    (waiting,) = journal.add_to_inbox([device])
+
+    entry, added = journal.add_photos(entry.id, [setup, waiting.path])
+    assert added == ("photos/f1.jpg", "photos/f2.jpg")
+    assert entry.photos == added and entry.images == ("pages/p1.jpg",)
+    assert journal.inbox() == []  # the photo of the inbox moved in
+    assert journal.add_photos(entry.id, [setup]) == (entry, ())  # it has it
+    assert journal.add_pages(entry.id, [setup]) == (entry, ())  # as a page neither
+    entry = journal.order_photos(entry.id, ["photos/f2.jpg", "photos/f1.jpg"])
+    assert entry.photos == ("photos/f2.jpg", "photos/f1.jpg")
+    entry = journal.rotate_page(entry.id, "photos/f1.jpg", 180)
+    assert entry.rotation("photos/f1.jpg") == 180
+
+    entry = journal.photo_to_page(entry.id, "photos/f1.jpg")
+    assert entry.images == ("pages/p1.jpg", "pages/p2.jpg")
+    assert entry.photos == ("photos/f2.jpg",)
+    assert entry.rotation("pages/p2.jpg") == 180  # turned as it was
+    entry = journal.page_to_photo(entry.id, "pages/p2.jpg")
+    assert entry.images == ("pages/p1.jpg",) and entry.photos[-1] == "photos/f3.jpg"
+    assert entry.rotation("photos/f3.jpg") == 180
+
+    entry = journal.remove_photo(entry.id, "photos/f2.jpg")
+    assert entry.photos == ("photos/f3.jpg",)
+    assert (
+        journal.root / ".trash" / "entries" / entry.id / "photos" / "f2.jpg"
+    ).is_file()
+    with pytest.raises(JournalError):
+        journal.remove_photo(entry.id, "pages/p1.jpg")
+    with pytest.raises(JournalError):
+        journal.order_photos(entry.id, [])
+
+
+def test_an_entry_joining_another_brings_its_photos(journal, photo):
+    whole = digitized_entry(journal, photo, "a.jpg", TAKEN)
+    part = digitized_entry(
+        journal, photo, "b.jpg", TAKEN + timedelta(minutes=2), day="2026-12-09"
+    )
+    part, _ = journal.add_photos(
+        part.id, [photo("setup.jpg", TAKEN + timedelta(minutes=3), color=(1, 2, 3))]
+    )
+    journal.rotate_page(part.id, "photos/f1.jpg", 270)
+
+    joined = journal.join(part.id, whole.id)
+
+    assert joined.photos == ("photos/f1.jpg",)
+    assert joined.rotation("photos/f1.jpg") == 270
+    assert journal.page_path(whole.id, "photos/f1.jpg").is_file()
 
 
 class Seen(SimulatedDigitizer):
@@ -623,16 +743,17 @@ def test_a_part_failing_fails_the_reading_and_keeps_what_came(
     assert journal.count() == 1
 
 
-def test_the_model_is_told_the_tags_a_person_made_or_kept(journal, photo):
-    """A tag the model made joins what it is told of when a person accepts an entry
-    with it: a draft's tags may still go."""
+def test_the_model_is_told_the_tags_of_the_journal(journal, photo):
+    """A tag the model made is the journal's at once: it is told of it next time, and a
+    person takes away one they do not want."""
     journal.update_info(replace(journal.info, model_tags=True, model_tags_limit=2))
     journal.add_tag("cryo")
-    draft = digitized_entry(journal, photo)
-    assert draft.tags == ("sis", "iv")
     assert journal.known_tags() == ("cryo",)
-    journal.accept(draft.id)
+    read = digitized_entry(journal, photo)
+    assert read.tags == ("sis", "iv")
     assert set(journal.known_tags()) == {"cryo", "sis", "iv"}
+    journal.save(replace(read, tags=("sis",)))
+    assert set(journal.known_tags()) == {"cryo", "sis"}
 
 
 class CutOff(SimulatedDigitizer):
@@ -810,5 +931,5 @@ def test_digitize_in_a_worker_while_reading(journal, photo):
         journal.search("смеситель")
         journal.facets()
     worker.join()
-    assert done[0][0].status is Status.DRAFT
-    assert journal.summary(entry.id).status is Status.DRAFT
+    assert done[0][0].status is Status.READY
+    assert journal.summary(entry.id).status is Status.READY

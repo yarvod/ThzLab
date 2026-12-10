@@ -1,7 +1,8 @@
 # thzlab-gui
 
-The ThzLab window (PySide6): the journal's entries, its inbox of photographed pages and
-the review of what the model read from them, side by side with the original. Install it
+The ThzLab window (PySide6): the journal's entries with their pages and photos of the
+set-up, its inbox of photographed pages, and what the model read from them corrected side
+by side with the original. Install it
 as `thzlab[gui]` (Python 3.12).
 
 ```bash

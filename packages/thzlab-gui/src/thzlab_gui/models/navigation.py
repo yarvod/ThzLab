@@ -1,5 +1,5 @@
-"""What the sidebar counts: photos in the inbox, drafts to review, and the tags of the
-entries the current search finds."""
+"""What the sidebar counts: photos in the inbox, the journal's entries, and the tags of
+the entries the current search finds."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from thzlab_core.domain.query import Facet, Facets
 
 from thzlab_gui.models.inbox import InboxModel
 from thzlab_gui.models.journal import JournalModel
-from thzlab_gui.models.review import DRAFTS
 from thzlab_gui.models.search import SearchModel
 
 # Tags the sidebar lists, the most used first
@@ -30,7 +29,6 @@ class NavigationModel(QObject):
         self._journal = journal
         self._search = search
         self._inbox = inbox
-        self.drafts = 0
         self.total = 0
         for signal in (
             journal.entries_changed,
@@ -63,7 +61,6 @@ class NavigationModel(QObject):
 
     def refresh(self) -> None:
         journal = self._journal.journal
-        self.drafts = journal.count(DRAFTS)
         self.total = journal.count()
         self.facets: Facets = journal.facets(self._search.query())  # what it finds
         self.labels: Facets = journal.facets()  # the whole journal's, for completion

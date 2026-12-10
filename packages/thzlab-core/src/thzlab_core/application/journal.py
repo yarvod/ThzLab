@@ -75,12 +75,12 @@ JOIN_WINDOW = timedelta(days=1)
 
 @dataclass(frozen=True)
 class Proposal:
-    """What reading an entry's pages again makes of it, not saved; and the drafts of
+    """What reading an entry's pages again makes of it, not saved; and the entries of
     dates on its pages that no entry of its photos had (a page added later may begin a
     new one): new ones, or the journal's entries of those days they joined."""
 
     entry: Entry
-    drafts: tuple[Entry, ...] = ()
+    others: tuple[Entry, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -155,10 +155,8 @@ class Journal:
 
     def known_tags(self) -> tuple[str, ...]:
         """The tags the model is told of and chooses among: those a person made and
-        those of reviewed entries. A tag the model made joins them when a person
-        accepts an entry with it."""
-        reviewed = self._index.facets(Query(status=Status.REVIEWED))
-        return journal_tags(self._info, reviewed)
+        those of the entries (a tag the model made among them)."""
+        return journal_tags(self._info, self._index.facets(Query()))
 
     def tags(self) -> list[Facet]:
         """The journal's tags and how many entries have each: those of its entries, the
@@ -254,16 +252,47 @@ class Journal:
         self, entry_id: str, paths: Iterable[Path]
     ) -> tuple[Entry, tuple[str, ...]]:
         """Photos (and the photos of folders) become the entry's last pages, in the
-        order taken: a photo of the inbox moves in, a photo the entry has is skipped,
-        any other is copied in, another entry's too (a page where one entry ends and
-        the next begins is both's). The entry and the pages added. Read the entry
-        again (`propose`) to have them read with the others."""
+        order taken: a photo of the inbox moves in, a photo the entry has (a page or a
+        photo) is skipped, any other is copied in, another entry's too (a page where
+        one entry ends and the next begins is both's). The entry and the pages added.
+        Read the entry again (`propose`) to have them read with the others."""
+        return self._add(
+            entry_id,
+            paths,
+            self._entries.add_pages,
+            self._entries.copy_pages,
+            lambda entry, added: replace(entry, images=(*entry.images, *added)),
+        )
+
+    def add_photos(
+        self, entry_id: str, paths: Iterable[Path]
+    ) -> tuple[Entry, tuple[str, ...]]:
+        """Photos that are no pages (the set-up, a device, a sample, a screen) join the
+        entry as its photos, in the order taken: kept with it, never read into its
+        text. As with pages, a photo of the inbox moves in, one the entry has is
+        skipped, any other is copied in. The entry and the photos added."""
+        return self._add(
+            entry_id,
+            paths,
+            self._entries.add_photos,
+            self._entries.copy_photos,
+            lambda entry, added: replace(entry, photos=(*entry.photos, *added)),
+        )
+
+    def _add(
+        self,
+        entry_id: str,
+        paths: Iterable[Path],
+        move: Callable[[str, Sequence[Path]], tuple[str, ...]],
+        copy: Callable[[str, Sequence[Path]], tuple[str, ...]],
+        with_added: Callable[[Entry, tuple[str, ...]], Entry],
+    ) -> tuple[Entry, tuple[str, ...]]:
         photos = self._inbox.photos(paths)
         if not photos:
             raise JournalError("no photos to add")
         with self._lock:
             entry = self._entries.read(entry_id)
-            known = self._photos(entry)
+            known = self._hashes(entry)
             waiting = {item.sha256: item.path for item in self.inbox()}
             added: list[str] = []
             for item in in_order(self._images.describe(path) for path in photos):
@@ -271,14 +300,12 @@ class Journal:
                     continue
                 known.add(item.sha256)
                 if item.sha256 in waiting:
-                    added += self._entries.add_pages(entry_id, [waiting[item.sha256]])
+                    added += move(entry_id, [waiting[item.sha256]])
                 else:
-                    added += self._entries.copy_pages(entry_id, [item.path])
+                    added += copy(entry_id, [item.path])
             if not added:
                 return entry, ()
-            return self.save(replace(entry, images=(*entry.images, *added))), tuple(
-                added
-            )
+            return self.save(with_added(entry, tuple(added))), tuple(added)
 
     def remove_page(self, entry_id: str, image: str) -> tuple[Entry, InboxItem | None]:
         """A page out of the entry: a photo the model gave it that is another entry's,
@@ -295,13 +322,61 @@ class Journal:
             folder = self._entries.entry_dir(entry_id)
             elsewhere = any(
                 self._images.sha256(other) == digest
-                for other in self._entries.page_files()
+                for other in self._entries.picture_files()
                 if folder not in other.parents
             )
             back = None if elsewhere else self._images.describe(self._inbox.add(path))
-            self._entries.remove_pages(entry_id, [image])
+            self._entries.remove_pictures(entry_id, [image])
             kept = tuple(i for i in entry.images if i != image)
             return self.save(replace(entry, images=kept)), back
+
+    def remove_photo(self, entry_id: str, image: str) -> Entry:
+        """A photo out of the entry, into the journal's `.trash/`."""
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            if image not in entry.photos:
+                raise JournalError(f"{image} is not a photo of {entry_id}")
+            self._entries.trash_picture(entry_id, image)
+            kept = tuple(i for i in entry.photos if i != image)
+            return self.save(replace(entry, photos=kept))
+
+    def page_to_photo(self, entry_id: str, image: str) -> Entry:
+        """A page that is none (the set-up, a device, a screen) becomes the entry's last
+        photo. Read the entry again to have its text without it."""
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            if image not in entry.images:
+                raise JournalError(f"{image} is not a page of {entry_id}")
+            (moved,) = self._entries.add_photos(
+                entry_id, [self.page_path(entry_id, image)]
+            )
+            return self.save(
+                replace(
+                    entry,
+                    images=tuple(i for i in entry.images if i != image),
+                    photos=(*entry.photos, moved),
+                    rotations=(*entry.rotations, (moved, entry.rotation(image))),
+                )
+            )
+
+    def photo_to_page(self, entry_id: str, image: str) -> Entry:
+        """A photo that is a page of the journal becomes the entry's last page. Read the
+        entry again to have it read with the others."""
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            if image not in entry.photos:
+                raise JournalError(f"{image} is not a photo of {entry_id}")
+            (moved,) = self._entries.add_pages(
+                entry_id, [self.page_path(entry_id, image)]
+            )
+            return self.save(
+                replace(
+                    entry,
+                    images=(*entry.images, moved),
+                    photos=tuple(i for i in entry.photos if i != image),
+                    rotations=(*entry.rotations, (moved, entry.rotation(image))),
+                )
+            )
 
     def order_pages(self, entry_id: str, images: Sequence[str]) -> Entry:
         """The entry's pages in another order, none added or left out. Read it again
@@ -312,16 +387,26 @@ class Journal:
                 raise JournalError("only the entry's own pages, each once, are ordered")
             return self.save(replace(entry, images=tuple(images)))
 
+    def order_photos(self, entry_id: str, photos: Sequence[str]) -> Entry:
+        """The entry's photos in another order, none added or left out."""
+        with self._lock:
+            entry = self._entries.read(entry_id)
+            if sorted(photos) != sorted(entry.photos):
+                raise JournalError(
+                    "only the entry's own photos, each once, are ordered"
+                )
+            return self.save(replace(entry, photos=tuple(photos)))
+
     def rotate_page(self, entry_id: str, image: str, degrees: int) -> Entry:
-        """The page turned by `degrees` clockwise from as it was photographed (0, 90,
-        180, 270): as a person reads it upright, and as the model is given it. The
-        photo itself stays as it was taken."""
+        """A page (or photo) turned by `degrees` clockwise from as it was photographed
+        (0, 90, 180, 270): as a person sees it upright, and as the model is given it.
+        The photo itself stays as it was taken."""
         if degrees % 90:
             raise JournalError("a page is turned by quarters")
         with self._lock:
             entry = self._entries.read(entry_id)
-            if image not in entry.images:
-                raise JournalError(f"{image} is not a page of {entry_id}")
+            if image not in (*entry.images, *entry.photos):
+                raise JournalError(f"{image} is not a page or photo of {entry_id}")
             turned = entry.rotated(image, degrees)
             if turned == entry:
                 return entry
@@ -333,33 +418,47 @@ class Journal:
 
     def join(self, entry_id: str, into: str) -> Entry:
         """An entry that goes on from another (its photo begins before any date) joins
-        it: its photos become the other's last pages (those it has already are not
-        added twice), its text follows the other's, its tags are added, and it goes to
-        the trash. The joined entry is a draft again: read it (`propose`) to have its
-        pages read as one."""
+        it: its pages become the other's last pages and its photos the other's last
+        photos (those it has already are not
+        added twice), its text follows the other's, its tags are added, and so do the
+        readings of its photos; it goes to the trash. Read the joined entry again (`propose`) to have its pages read as
+        one."""
         if entry_id == into:
             raise JournalError("an entry cannot join itself")
         with self._lock:
             part = self._entries.read(entry_id)
             whole = self._entries.read(into)
-            known = self._photos(whole)
-            new = [
-                image
-                for image in part.images
-                if self._images.sha256(self.page_path(part.id, image)) not in known
-            ]
+            known = self._hashes(whole)
+            new, pictures = (
+                [
+                    image
+                    for image in images
+                    if self._images.sha256(self.page_path(part.id, image)) not in known
+                ]
+                for images in (part.images, part.photos)
+            )
             added = self._entries.copy_pages(
                 whole.id, [self.page_path(part.id, image) for image in new]
             )
-            turned = tuple((a, part.rotation(n)) for n, a in zip(new, added))
+            photos = self._entries.copy_photos(
+                whole.id, [self.page_path(part.id, image) for image in pictures]
+            )
+            turned = tuple(
+                (copy, part.rotation(image))
+                for image, copy in (*zip(new, added), *zip(pictures, photos))
+            )
+            for attempt in kept_as(
+                self._entries.attempts(part.id), dict(zip(new, added))
+            ):
+                self._entries.add_attempt(whole.id, attempt)
             joined = self.save(
                 replace(
                     whole,
                     images=(*whole.images, *added),
+                    photos=(*whole.photos, *photos),
                     rotations=(*whole.rotations, *turned),
                     body=_joined(whole.body, part.body),
                     tags=merge_labels(whole.tags, part.tags),
-                    status=Status.DRAFT,
                 )
             )
             self.delete(part.id)
@@ -374,7 +473,7 @@ class Journal:
         entry = self._entries.read(entry_id)
         if not entry.images:
             return []
-        photos = self._photos(entry)
+        photos = self._hashes(entry)
         start = self._images.taken_at(self.page_path(entry.id, entry.images[0]))
         ranked = []
         for summary in self._summaries():
@@ -385,7 +484,7 @@ class Journal:
             ):
                 continue
             other = self._entries.read(summary.id)
-            if not other.images or self._photos(other) & photos:
+            if not other.images or self._hashes(other) & photos:
                 continue
             taken = max(
                 self._images.taken_at(self.page_path(other.id, image))
@@ -415,7 +514,7 @@ class Journal:
                 title=title,
                 created=now,
                 updated=now,
-                status=Status.REVIEWED,
+                status=Status.READY,
                 body=body,
             )
             return self._store(entry, keep_history=False)
@@ -439,15 +538,6 @@ class Journal:
                 replace(entry, updated=self._clock.now()), keep_history=True
             )
 
-    def accept(self, entry_id: str) -> Entry:
-        """A draft a person checked becomes part of the journal."""
-        with self._lock:
-            entry = self._entries.read(entry_id)
-            return self._store(
-                replace(entry, status=Status.REVIEWED, updated=self._clock.now()),
-                keep_history=False,
-            )
-
     def delete(self, entry_id: str) -> None:
         """The entry's folder into the journal's `.trash/`."""
         with self._lock:
@@ -461,7 +551,7 @@ class Journal:
         return self._entries.entry_file(entry_id)
 
     def page_path(self, entry_id: str, image: str) -> Path:
-        """An original page of an entry (`image` as in `Entry.images`)."""
+        """An original page or photo of an entry (as in `Entry.images`, `Entry.photos`)."""
         return self._entries.entry_dir(entry_id) / image
 
     def thumbnail(self, photo: Path, size: int = 256) -> Path:
@@ -477,7 +567,7 @@ class Journal:
         return [self._attachments.describe(text) for text in entry.attachments]
 
     def sort_dropped(self, paths: Iterable[Path]) -> tuple[list[Path], list[Path]]:
-        """What is given to an entry, sorted: photos of pages (for the inbox), then
+        """What is given to an entry, sorted: photos (its pages or its photos), then
         folders and other files (to attach)."""
         photos, others = [], []
         for path in paths:
@@ -514,17 +604,19 @@ class Journal:
     def digitize(
         self, entry_id: str, provider: str | None = None, hint: str = ""
     ) -> tuple[Entry, ...]:
-        """Read the entry's pages with a model (the default server when none is named);
-        many photos go in parts, one after another. The pages may hold several
-        entries, one per date written, each on some of the photos. Read the first
-        time, the entry becomes a draft of the first, keeping only its photos, and each
-        other one a new draft with copies of its photos; read again, the entry becomes
-        a draft of the one of its date, and a new draft is made only of a date no entry
-        with one of its photos has (a page added later). A new draft of a day the
-        journal has an entry of joins that entry (`join`): a day is one entry, however
-        many times its pages are sent. The drafts, the entry's first (or the entry of
-        its day it joined). If the model fails, an entry that had no text yet becomes
-        `failed`, and DigitizeError says why."""
+        """Read the entry's pages with a model (the default server when none is named)
+        into the journal; many photos go in parts, one after another. The pages may
+        hold several entries, one per date written, each on some of the photos; photos
+        the model finds to be no pages (the set-up, a device) become photos of the
+        entry they belong to. Read the first time, the entry becomes the first,
+        keeping only its photos, and each
+        other one a new entry with copies of its photos; read again, the entry becomes
+        the one of its date, and a new entry is made only of a date no entry with one
+        of its photos has (a page added later). A new entry of a day the journal has an
+        entry of joins that entry (`join`): a day is one entry, however many times its
+        pages are sent. The entries read, the entry's first (or the entry of its day it
+        joined). If the model fails, an entry that had no text yet becomes `failed`,
+        and DigitizeError says why."""
         entry = self._entries.read(entry_id)
         try:
             reading, context = self._read(entry, provider, hint)
@@ -549,10 +641,22 @@ class Journal:
                 made = [
                     self._split_off(current, f, now, context, reading) for f in others
                 ]
-                gone = [i for i in current.images if i not in first.pages]
+                kept = {*first.pages, *first.photos}
+                gone = [i for i in current.images if i not in kept]
                 if gone:  # copied to the entries they hold
-                    self._entries.remove_pages(current.id, gone)
-                current = replace(current, images=first.pages)
+                    self._entries.remove_pictures(current.id, gone)
+                photos = self._entries.add_photos(
+                    current.id, [self.page_path(current.id, i) for i in first.photos]
+                )
+                current = replace(
+                    current,
+                    images=first.pages,
+                    photos=(*current.photos, *photos),
+                    rotations=(
+                        *current.rotations,
+                        *zip(photos, map(current.rotation, first.photos)),
+                    ),
+                )
             else:  # its photos' other entries are entries of their own already
                 first = pick(found, current)
                 made = [
@@ -560,20 +664,20 @@ class Journal:
                     for f in self._unmade(current, found, first)
                 ]
             self._keep_reading(current, reading)
-            draft = self._store(
+            read = self._store(
                 apply(current, first.read, now, context.allowed_tags(first.read.tags)),
                 keep_history=current.status is not Status.DIGITIZING,
             )
             if new:
-                return self._settled([draft, *made], keep=[])
-            return (draft, *self._settled(made, keep=[draft]))
+                return self._settled([read, *made], keep=[])
+            return (read, *self._settled(made, keep=[read]))
 
     def propose(
         self, entry_id: str, provider: str | None = None, hint: str = ""
     ) -> Proposal:
         """Read the pages again; the entry as the model would make it, not saved (`save`
         it if a person takes it). Of several entries on its photos, the one of its
-        date; of a date no entry with one of its photos has, a new draft (saved) with
+        date; of a date no entry with one of its photos has, a new entry (saved) with
         copies of its photos, or the journal's entry of that day it joined. The reading
         is kept either way."""
         entry = self._entries.read(entry_id)
@@ -583,7 +687,7 @@ class Journal:
         with self._lock:
             now = self._clock.now()
             self._keep_reading(entry, reading)
-            drafts = self._settled(
+            others = self._settled(
                 [
                     self._split_off(entry, unmade, now, context, reading)
                     for unmade in self._unmade(entry, found, read)
@@ -591,7 +695,7 @@ class Journal:
                 keep=[entry],
             )
         return Proposal(
-            apply(entry, read.read, now, context.allowed_tags(read.read.tags)), drafts
+            apply(entry, read.read, now, context.allowed_tags(read.read.tags)), others
         )
 
     def attempts(self, entry_id: str) -> list[Attempt]:
@@ -659,7 +763,7 @@ class Journal:
                 return entry_id
 
     def _known_photos(self) -> set[str]:
-        files = self._inbox.files() + self._entries.page_files()
+        files = self._inbox.files() + self._entries.picture_files()
         return {self._images.sha256(path) for path in files}
 
     def _read(
@@ -700,11 +804,14 @@ class Journal:
         context: DigitizeContext,
         reading: list[Attempt],
     ) -> Entry:
-        """Another entry found on the photos of `source`: a draft of its own, with
-        copies of its photos and the attempts that read them."""
+        """Another entry found on the photos of `source`: an entry of its own, with
+        copies of its pages and photos and the attempts that read them."""
         entry_id = self._new_id()
         images = self._entries.copy_pages(
             entry_id, [self.page_path(source.id, page) for page in found.pages]
+        )
+        photos = self._entries.copy_photos(
+            entry_id, [self.page_path(source.id, photo) for photo in found.photos]
         )
         for attempt in kept_as(reading, dict(zip(found.pages, images))):
             self._entries.add_attempt(entry_id, attempt)
@@ -714,8 +821,13 @@ class Journal:
             updated=now,
             status=Status.DIGITIZING,
             images=images,
+            photos=photos,
             rotations=tuple(
-                (copy, source.rotation(page)) for page, copy in zip(found.pages, images)
+                (copy, source.rotation(picture))
+                for picture, copy in (
+                    *zip(found.pages, images),
+                    *zip(found.photos, photos),
+                )
             ),
         )
         return self._store(
@@ -724,18 +836,18 @@ class Journal:
         )
 
     def _settled(self, made: list[Entry], keep: list[Entry]) -> tuple[Entry, ...]:
-        """The drafts a reading made, each joined (`join`) to the journal's entry of its
-        day when there is one: pages of a day read apart, or sent again, make no second
-        entry of it. Entries of this reading are none's home, and neither are those in
-        `keep` (the entry read again stays as it is). The entries the drafts are now,
-        each once, in their order."""
+        """The entries a reading made, each joined (`join`) to the journal's entry of
+        its day when there is one: pages of a day read apart, or sent again, make no
+        second entry of it. Entries of this reading are none's home, and neither are
+        those in `keep` (the entry read again stays as it is). The entries they are
+        now, each once, in their order."""
         reading = {entry.id for entry in (*made, *keep)}
         homes: dict[str, None] = {}
-        for draft in made:
-            home = self._day_entry(draft.day, besides=reading)
+        for entry in made:
+            home = self._day_entry(entry.day, besides=reading)
             if home is not None:
-                self.join(draft.id, home)
-            homes.setdefault(home or draft.id, None)
+                self.join(entry.id, home)
+            homes.setdefault(home or entry.id, None)
         return tuple(self._entries.read(entry_id) for entry_id in homes)
 
     def _day_entry(self, day: date, besides: set[str]) -> str | None:
@@ -756,14 +868,14 @@ class Journal:
         others = [f for f in found if f is not picked]
         if not others:
             return []
-        photos = self._photos(entry)
+        photos = self._hashes(entry)
         days = {page_date(f.read.date) for f in others}
         made = {page_date(picked.read.date), entry.date}
         for summary in self._summaries():
             if (
                 summary.id != entry.id
                 and summary.date in days - made
-                and self._photos(self._entries.read(summary.id)) & photos
+                and self._hashes(self._entries.read(summary.id)) & photos
             ):
                 made.add(summary.date)
         unmade = []
@@ -774,9 +886,13 @@ class Journal:
                 unmade.append(f)
         return unmade
 
-    def _photos(self, entry: Entry) -> set[str]:
-        """The hashes of the entry's pages: entries made of one reading have copies."""
-        return {self._images.sha256(self.page_path(entry.id, i)) for i in entry.images}
+    def _hashes(self, entry: Entry) -> set[str]:
+        """The hashes of the entry's pages and photos: entries made of one reading have
+        copies."""
+        return {
+            self._images.sha256(self.page_path(entry.id, i))
+            for i in (*entry.images, *entry.photos)
+        }
 
     def _summaries(self) -> list[EntrySummary]:
         everything = Query()

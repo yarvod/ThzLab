@@ -1,5 +1,5 @@
 """The bot on a journal read by the simulated model, talking to a Telegram of the tests:
-only its people reach it; their photos gather and become drafts when they ask."""
+only its people reach it; their photos gather and become entries when they ask."""
 
 import asyncio
 import os
@@ -84,7 +84,7 @@ def test_its_people_are_known_by_username_in_any_case(journal, tmp_path):
     assert "Распознать" in hello and "«Тест»" in hello
 
 
-def test_photos_gather_and_become_drafts_when_asked(journal, tmp_path):
+def test_photos_gather_and_become_entries_when_asked(journal, tmp_path):
     async def scenario():
         talk = Chat(journal, tmp_path / "downloads")
         album = "album-1"
@@ -100,21 +100,21 @@ def test_photos_gather_and_become_drafts_when_asked(journal, tmp_path):
 
     talk, status_id = run(scenario())
 
-    drafts = journal.search("status:draft")
-    assert drafts
-    assert {hit.entry.id for hit in drafts} == set(talk.told.events[-1].drafts)
-    pages = sum(len(journal.entry(hit.entry.id).images) for hit in drafts)
+    made = journal.search("status:ready")
+    assert made
+    assert {hit.entry.id for hit in made} == set(talk.told.events[-1].entries)
+    pages = sum(len(journal.entry(hit.entry.id).images) for hit in made)
     assert pages >= 2
     assert journal.inbox() == []  # the photos moved into the entries
-    (reading, read) = talk.told.events
+    reading, read = talk.told.events
     assert reading == Reading("Alice_Lab", 2)
     assert isinstance(read, Read) and not read.error
     (editing,) = talk.telegram.sent(EditMessageText)
     assert editing.message_id == status_id and editing.text == "Читаю фото: 2…"
     answer = talk.telegram.sent()[-1]
-    assert answer.text.startswith(f"Записей: {len(drafts)}. Ждут проверки")
+    assert answer.text.startswith(f"В журнале записей: {len(made)}.")
     assert answer.reply_parameters.message_id == status_id
-    attempt = journal.attempts(drafts[0].entry.id)[-1]
+    attempt = journal.attempts(made[0].entry.id)[-1]
     assert "Vb в мВ" in attempt.prompt  # the caption is the model's hint
     assert not (tmp_path / "downloads").exists() or not any(
         (tmp_path / "downloads").iterdir()
@@ -221,7 +221,7 @@ def test_the_bot_stops_when_whoever_started_it_is_gone(journal, tmp_path):
 
     told = run(scenario())
 
-    assert isinstance(told.events[-1], Read) and told.events[-1].drafts
+    assert isinstance(told.events[-1], Read) and told.events[-1].entries
 
 
 def test_the_window_hears_events_and_stops_the_bot_by_closing_its_stdin():

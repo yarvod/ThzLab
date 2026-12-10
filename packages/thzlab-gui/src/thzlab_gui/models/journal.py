@@ -66,12 +66,12 @@ class JournalModel(QObject):
         self.sync()
         self.touched(*entry_ids)
 
-    def digitized(self, entry_id: str, drafts: Sequence[str]) -> None:
-        """An entry a worker of this window read, and the drafts it came to: itself, or
+    def digitized(self, entry_id: str, read: Sequence[str]) -> None:
+        """An entry a worker of this window read, and the entries it came to: itself, or
         the entry of its day it joined (then it is gone); entries made of its photos,
         or those of their days they joined."""
-        gone = () if entry_id in drafts else (entry_id,)
-        self.entries_changed.emit(Changes(changed=tuple(drafts), removed=gone))
+        gone = () if entry_id in read else (entry_id,)
+        self.entries_changed.emit(Changes(changed=tuple(read), removed=gone))
 
     # Writes of the window
 
@@ -128,6 +128,43 @@ class JournalModel(QObject):
         images.insert(to, images.pop(index))
         return self.order_pages(entry_id, images)
 
+    def add_photos(self, entry_id: str, paths: Iterable[Path]) -> int:
+        """Photos of the set-up (no pages) as the entry's last photos; those it has are
+        skipped. How many were added."""
+        _, added = self.journal.add_photos(entry_id, paths)
+        if added:
+            self.entries_changed.emit(Changes(changed=(entry_id,)))
+            self.inbox_changed.emit()  # a photo of the inbox moves in
+        return len(added)
+
+    def remove_photo(self, entry_id: str, index: int) -> Entry:
+        """The entry's photo at `index` into the journal's trash."""
+        image = self.journal.entry(entry_id).photos[index]
+        return self._changed(self.journal.remove_photo(entry_id, image))
+
+    def move_photo(self, entry_id: str, index: int, to: int) -> Entry:
+        photos = list(self.journal.entry(entry_id).photos)
+        photos.insert(to, photos.pop(index))
+        return self._changed(self.journal.order_photos(entry_id, photos))
+
+    def rotate_photo(self, entry_id: str, index: int, degrees: int) -> Entry:
+        image = self.journal.entry(entry_id).photos[index]
+        return self._changed(self.journal.rotate_page(entry_id, image, degrees))
+
+    def page_to_photo(self, entry_id: str, index: int) -> Entry:
+        """The entry's page at `index` is a photo of the set-up."""
+        image = self.journal.entry(entry_id).images[index]
+        return self._changed(self.journal.page_to_photo(entry_id, image))
+
+    def photo_to_page(self, entry_id: str, index: int) -> Entry:
+        """The entry's photo at `index` is a page of the journal."""
+        image = self.journal.entry(entry_id).photos[index]
+        return self._changed(self.journal.photo_to_page(entry_id, image))
+
+    def _changed(self, entry: Entry) -> Entry:
+        self.entries_changed.emit(Changes(changed=(entry.id,)))
+        return entry
+
     def join(self, entry_id: str, into: str) -> Entry:
         joined = self.journal.join(entry_id, into)
         self.entries_changed.emit(Changes(changed=(into,), removed=(entry_id,)))
@@ -142,11 +179,6 @@ class JournalModel(QObject):
         saved = self.journal.save(entry)
         self.entries_changed.emit(Changes(changed=(entry.id,)))
         return saved
-
-    def accept(self, entry_id: str) -> Entry:
-        accepted = self.journal.accept(entry_id)
-        self.entries_changed.emit(Changes(changed=(entry_id,)))
-        return accepted
 
     def delete(self, entry_id: str) -> None:
         self.journal.delete(entry_id)

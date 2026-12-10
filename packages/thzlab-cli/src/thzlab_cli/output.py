@@ -27,7 +27,7 @@ def to_json(value) -> str:
 
 
 def entry_line(entry: EntrySummary) -> str:
-    """`2026-12-08  2026-12-08-7f3a9c  draft     IV-кривые  #sis #iv  table diagram doubts:1`"""
+    """`2026-12-08  2026-12-08-7f3a9c  ready     IV-кривые  #sis #iv  table diagram doubts:1`"""
     marks = [f"#{t}" for t in entry.tags]
     holds = []
     if entry.tables:

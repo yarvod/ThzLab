@@ -16,11 +16,12 @@ ENTRY = Entry(
     date=date(2026, 12, 8),
     created=NOW,
     updated=NOW,
-    status=Status.REVIEWED,
+    status=Status.READY,
     tags=("sis", "iv"),
     attachments=("~/data/2026-12-08", "reports/iv.pdf"),
     images=("pages/p1.jpg", "pages/p2.jpg"),
-    rotations=(("pages/p2.jpg", 270),),
+    photos=("photos/f1.jpg",),
+    rotations=(("pages/p2.jpg", 270), ("photos/f1.jpg", 90)),
     summary="Сняли IV при 4.2 K: щель 2.8 мВ.\nВторая строка.",
     body="## IV\n\n| Vb, mV | I, uA |\n|---|---|\n| 2,8 | ⟦?41⟧ |\n",
 )
@@ -32,7 +33,8 @@ def test_front_matter_in_its_order_and_back():
     assert keys == list(FIELDS)
     assert "created: 2026-12-08T14:32:10+03:00" in text
     assert "tags: [sis, iv]" in text
-    assert "rotations: {pages/p2.jpg: 270}" in text
+    assert "photos: [photos/f1.jpg]" in text
+    assert "rotations: {pages/p2.jpg: 270, photos/f1.jpg: 90}" in text
     assert text.endswith("---\n\n" + ENTRY.body)
     assert parse_entry(ENTRY.id, text, NOW) == ENTRY
 
@@ -45,8 +47,17 @@ def test_odd_titles_survive():
 
 def test_a_hand_written_file_without_front_matter():
     entry = parse_entry("notes", "# Заметка\n\nтекст\n", NOW)
-    assert entry.status is Status.REVIEWED
+    assert entry.status is Status.READY
     assert entry.created == NOW and entry.body == "# Заметка\n\nтекст\n"
+
+
+@pytest.mark.parametrize("written", ["draft", "reviewed"])
+def test_entries_written_while_drafts_waited_are_entries_like_any(written):
+    """What the model read once waited as a draft for a person to accept it: drafts
+    and accepted entries of those journals read as entries of the journal."""
+    text = render_entry(ENTRY).replace("status: ready", f"status: {written}")
+    assert f"status: {written}" in text
+    assert parse_entry(ENTRY.id, text, NOW) == ENTRY
 
 
 @pytest.mark.parametrize(
@@ -94,6 +105,15 @@ def test_pages_numbered_on_and_trash(tmp_path):
     assert store.add_pages("e", photos[:1]) == ("pages/p1.jpg",)
     assert store.add_pages("e", photos[1:]) == ("pages/p2.heic",)
     assert not photos[0].exists()
+    setup = tmp_path / "setup.png"
+    setup.write_bytes(b"x")
+    assert store.copy_photos("e", [setup]) == ("photos/f1.png",)
+    assert setup.exists()
+    assert sorted(p.name for p in store.picture_files()) == [
+        "f1.png",
+        "p1.jpg",
+        "p2.heic",
+    ]
     store.write(Entry(id="e", created=NOW, updated=NOW), keep_history=False)
     store.trash("e")
     assert not store.exists("e")

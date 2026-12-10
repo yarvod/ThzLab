@@ -93,7 +93,7 @@ def test_page_dates(written, day):
     assert page_date(written) == day
 
 
-def test_apply_makes_a_draft_and_keeps_a_persons_labels():
+def test_apply_makes_an_entry_and_keeps_a_persons_labels():
     entry = Entry(
         id="2026-12-08-000000",
         created=NOW,
@@ -101,11 +101,11 @@ def test_apply_makes_a_draft_and_keeps_a_persons_labels():
         status=Status.DIGITIZING,
         tags=("cryo",),
     )
-    draft = apply(entry, read(), NOW, ("sis", "iv"))
-    assert draft.status is Status.DRAFT
-    assert draft.date == date(2026, 12, 8)
-    assert draft.tags == ("cryo", "sis", "iv")
-    assert draft.body == "## IV\n"
+    read_in = apply(entry, read(), NOW, ("sis", "iv"))
+    assert read_in.status is Status.READY
+    assert read_in.date == date(2026, 12, 8)
+    assert read_in.tags == ("cryo", "sis", "iv")
+    assert read_in.body == "## IV\n"
 
 
 def test_the_model_makes_tags_only_when_the_journal_lets_it():
@@ -157,6 +157,28 @@ def test_a_photo_in_no_entry_goes_on_from_the_one_before():
         ("2026-12-08", ("pages/p1.jpg", "pages/p2.jpg")),  # the first: none before
         ("2026-12-09", ("pages/p3.jpg", "pages/p4.jpg")),
     ]
+
+
+def test_photos_that_are_no_pages_go_to_their_entry_apart():
+    found = answer(
+        read(date="2026-12-08", pages=[1], photos=[2, 3]),
+        read(date="2026-12-09", pages=[3, 4], photos=[9]),  # 3 is a page: a page
+    )
+    first, second = found_in(found, PAGES)
+    assert (first.pages, first.photos) == (PAGES[:1], (PAGES[1],))
+    assert (second.pages, second.photos) == (PAGES[2:], ())
+    # An entry naming no page is on every page, never on a photo
+    (only,) = found_in(answer(read(photos=[2])), PAGES[:3])
+    assert only.pages == (PAGES[0], PAGES[2]) and only.photos == (PAGES[1],)
+    # Photos alone: no page at all
+    (alone,) = found_in(answer(read(date=None, photos=[1, 2])), PAGES[:2])
+    assert alone.pages == () and alone.photos == PAGES[:2]
+
+
+def test_the_model_is_asked_for_the_photos_that_are_no_pages():
+    entry = schema()["properties"]["entries"]["items"]
+    assert "photos" in entry["required"]
+    assert "set-up" in entry["properties"]["photos"]["description"]
 
 
 def test_an_entry_gets_its_photos_in_the_order_the_pages_go():

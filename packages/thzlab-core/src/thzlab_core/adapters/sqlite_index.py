@@ -19,8 +19,8 @@ from thzlab_core.domain.markdown import Table, plain
 from thzlab_core.domain.query import Facet, Facets, Has, Hit, Query, TableRef
 
 # 2: stamps are text (adapters/files.py); 3: no devices; 4: no notebooks, no page numbers;
-# 5: the first page's rotation
-SCHEMA_VERSION = 5
+# 5: the first page's rotation; 6: no drafts (statuses read as `ready`)
+SCHEMA_VERSION = 6
 _MARK_START = ""  # private-use characters around matched words of a snippet
 _MARK_END = ""
 _SNIPPET_TOKENS = 16

@@ -1,6 +1,6 @@
 """`thzlab-bot`: the person's Telegram bot over a journal. Photos sent to it become
-drafts of the journal, read by the model as the window reads them; it talks only to the
-people named in its settings and answers nobody else.
+entries of the journal, read by the model as the window reads them; it talks only to
+the people named in its settings and answers nobody else.
 
     thzlab-bot [--journal FOLDER] [--simulate] [-v] [--child]
 

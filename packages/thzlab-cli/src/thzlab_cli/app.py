@@ -225,8 +225,8 @@ def _parser() -> argparse.ArgumentParser:
 
     bot = commands.add_parser(
         "bot",
-        help="the Telegram bot: photos sent to it become drafts",
-        description="Photos of pages sent to the bot become drafts of the journal. "
+        help="the Telegram bot: photos sent to it become entries",
+        description="Photos of pages sent to the bot become entries of the journal. "
         "It talks only to the Telegram usernames given; anyone else gets no answer.",
     )
     bot_action = bot.add_subparsers(dest="action", required=True, metavar="action")
@@ -277,12 +277,12 @@ def _add(args: argparse.Namespace) -> int:
         return 0
     entry = journal.create_entry(added)
     try:
-        drafts = journal.digitize(entry.id, args.provider, args.hint)
+        read = journal.digitize(entry.id, args.provider, args.hint)
     except DigitizeError as error:
         print(f"{entry.id}  failed: {error}", file=sys.stderr)
         return 1
-    for draft in drafts:
-        print(output.entry_line(journal.summary(draft.id)))
+    for made in read:
+        print(output.entry_line(journal.summary(made.id)))
     return 0
 
 
@@ -300,10 +300,10 @@ def _inbox(args: argparse.Namespace) -> int:
 
 def _digitize(args: argparse.Namespace) -> int:
     journal = _journal(args)
-    drafts = journal.digitize(args.id, args.provider, args.hint)
-    attempt = journal.attempts(args.id)[-1]
-    for draft in drafts:
-        print(output.entry_line(journal.summary(draft.id)))
+    read = journal.digitize(args.id, args.provider, args.hint)
+    for made in read:
+        print(output.entry_line(journal.summary(made.id)))
+    attempt = journal.attempts(read[0].id)[-1]
     print(f"    {attempt.model} @ {attempt.server}, {attempt.seconds} s")
     return 0
 

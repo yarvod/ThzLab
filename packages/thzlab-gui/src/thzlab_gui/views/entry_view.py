@@ -40,9 +40,9 @@ from thzlab_gui.views.photo_picker import choose_pages
 from thzlab_gui.views.report_view import ReportView, reports_of
 from thzlab_gui.widgets.chips import ChipRow
 from thzlab_gui.widgets.drops import local_paths, pass_drops
-from thzlab_gui.widgets.image_viewer import PageViewer
+from thzlab_gui.widgets.image_viewer import PHOTO_WORDS, PageViewer
 
-TEXT_TAB, ORIGINAL_TAB, SIDE_TAB, REPORTS_TAB = 0, 1, 2, 3
+TEXT_TAB, ORIGINAL_TAB, SIDE_TAB, PHOTOS_TAB, REPORTS_TAB = 0, 1, 2, 3, 4
 NAMES_SHOWN = 3  # of what is dragged over the entry
 
 
@@ -57,9 +57,6 @@ class Banner:
 
 
 BANNERS = {
-    Status.DRAFT: Banner(
-        "draft", "Черновик: проверьте текст рядом с фото", "Проверить", "review"
-    ),
     Status.FAILED: Banner(
         "failed", "Распознать не удалось: {error}", "Повторить", "retry"
     ),
@@ -77,9 +74,12 @@ def banner_for(entry: Entry, waiting: bool) -> Banner | None:
     return BANNERS.get(entry.status)
 
 
-def drop_hint(photos: list, others: list, reading: bool = False) -> str:
-    """What a drop on the entry will do, told while it is dragged over; while the model
-    reads its pages, photos wait (pages added now would not be read)."""
+def drop_hint(
+    photos: list, others: list, reading: bool = False, as_photos: bool = False
+) -> str:
+    """What a drop on the entry will do, told while it is dragged over: photos become
+    its pages, or on its tab of photos its photos of the set-up; while the model reads
+    its pages, photos wait (pages added now would not be read)."""
     parts = []
     if others:
         names = [path.name for path in others]
@@ -91,6 +91,8 @@ def drop_hint(photos: list, others: list, reading: bool = False) -> str:
         )
     if photos and reading:
         parts.append(f"фото ({len(photos)}) — нельзя, пока модель читает страницы")
+    elif photos and as_photos:
+        parts.append(f"фото ({len(photos)}) — к фото установки (модель их не читает)")
     elif photos:
         parts.append(f"фото ({len(photos)}) — страницами в конец записи")
     return "Отпустите: " + "  ·  ".join(parts)
@@ -99,16 +101,17 @@ def drop_hint(photos: list, others: list, reading: bool = False) -> str:
 class EntryView(QWidget):
     token_clicked = Signal(str)
     edit_requested = Signal(str)
-    review_requested = Signal(str)
     retry_requested = Signal(str)
     redigitize_requested = Signal(str)
     delete_requested = Signal(str)
     attempts_requested = Signal(str)  # what the model was told and answered
     pages_dropped = Signal(str, list)  # entry id, Paths of photos to be its pages
+    photos_dropped = Signal(str, list)  # entry id, Paths of photos of its set-up
     page_removed = Signal(bool)  # whether the photo went back to the inbox
     # Photos dropped: added once the drop is over (queued), since the program they were
     # dragged from waits for the drop to end (Explorer stands still)
-    _photos_landed = Signal(str, list)  # the entry's id, Paths
+    _pages_landed = Signal(str, list)  # the entry's id, Paths
+    _photos_landed = Signal(str, list)
 
     def __init__(
         self,
@@ -127,7 +130,6 @@ class EntryView(QWidget):
         self.entry: Entry | None = None
         self._rendered: tuple | None = None  # what the text views show: id, body, marks
         self._banner_actions = {
-            "review": self.review_requested,
             "retry": self.retry_requested,
         }
 
@@ -200,20 +202,35 @@ class EntryView(QWidget):
             viewer.removed.connect(self._remove_page)
             viewer.rotated.connect(self._rotate_page)
             viewer.add_requested.connect(self._add_pages)
+            viewer.retyped.connect(self._page_to_photo)
+        self._photos = PageViewer(thumbnails.image, PAGE_SIZE, PHOTO_WORDS)
+        thumbnails.ready.connect(self._photos.picture_ready)
+        self._photos.moved.connect(self._move_photo)
+        self._photos.removed.connect(self._remove_photo)
+        self._photos.rotated.connect(self._rotate_photo)
+        self._photos.add_requested.connect(self._add_photos)
+        self._photos.retyped.connect(self._photo_to_page)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(self._text, "Текст")
         self.tabs.addTab(self._original, "Оригинал")
         self.tabs.addTab(side, "Рядом")
+        self.tabs.addTab(self._photos, "Фото")
+        self.tabs.setTabToolTip(
+            PHOTOS_TAB,
+            "Фото установки, приборов, экранов: хранятся с записью, модель их не читает",
+        )
         self.reports = ReportView()
         self.tabs.addTab(self.reports, "Отчёты")
         self.setAcceptDrops(True)
-        self._photos_landed.connect(self.pages_dropped, Qt.QueuedConnection)
+        self._pages_landed.connect(self.pages_dropped, Qt.QueuedConnection)
+        self._photos_landed.connect(self.photos_dropped, Qt.QueuedConnection)
         for view in (
             self._text,
             self._side_text,
             self._original,
             self._side_original,
+            self._photos,
             self.reports,
         ):
             pass_drops(view)
@@ -268,9 +285,14 @@ class EntryView(QWidget):
         self.tabs.setTabVisible(REPORTS_TAB, bool(reports))
         pages = [self._journal.journal.page_path(entry.id, i) for i in entry.images]
         rotations = [entry.rotation(i) for i in entry.images]
+        photos = [self._journal.journal.page_path(entry.id, i) for i in entry.photos]
+        self._photos.set_pages(photos, [entry.rotation(i) for i in entry.photos])
+        self.tabs.setTabText(PHOTOS_TAB, f"Фото ({len(photos)})" if photos else "Фото")
         for viewer in (self._original, self._side_original):
             viewer.set_pages(pages, rotations)
-            # Not while the model reads them: it gives the entries it finds their pages
+        # Not while the model reads them: it gives the entries it finds their pages and
+        # photos
+        for viewer in (self._original, self._side_original, self._photos):
             viewer.set_editable(entry.status is not Status.DIGITIZING)
         self._render()
 
@@ -285,7 +307,9 @@ class EntryView(QWidget):
             event.ignore()  # no entry shown: the window's
             return
         event.acceptProposedAction()
-        self.drop_hint.setText(drop_hint(photos, others, self._reading()))
+        self.drop_hint.setText(
+            drop_hint(photos, others, self._reading(), self._on_photos())
+        )
         self.drop_hint.show()
 
     def dragMoveEvent(self, event) -> None:
@@ -304,7 +328,8 @@ class EntryView(QWidget):
         if others:
             self.attachments.attach(others)
         if photos and not self._reading():
-            self._photos_landed.emit(self.entry.id, photos)
+            landed = self._photos_landed if self._on_photos() else self._pages_landed
+            landed.emit(self.entry.id, photos)
 
     def _move_page(self, index: int, to: int) -> None:
         """A page moved earlier or later; read the entry again to have the model read
@@ -330,6 +355,41 @@ class EntryView(QWidget):
         paths = choose_pages(self, self._journal.journal.inbox(), self._thumbnails)
         if paths:
             self.pages_dropped.emit(self.entry.id, paths)
+
+    def _move_photo(self, index: int, to: int) -> None:
+        if self.entry is not None:
+            self._journal.move_photo(self.entry.id, index, to)
+
+    def _rotate_photo(self, index: int, degrees: int) -> None:
+        if self.entry is not None:
+            self._journal.rotate_photo(self.entry.id, index, degrees)
+
+    def _remove_photo(self, index: int) -> None:
+        if self.entry is not None:
+            self._journal.remove_photo(self.entry.id, index)
+
+    def _page_to_photo(self, index: int) -> None:
+        """A page that is a photo of the set-up; its text stays until the pages left
+        are read again."""
+        if self.entry is not None:
+            self._journal.page_to_photo(self.entry.id, index)
+
+    def _photo_to_page(self, index: int) -> None:
+        """A photo that is a page: the entry's last page, read when a person asks."""
+        if self.entry is not None:
+            self._journal.photo_to_page(self.entry.id, index)
+
+    def _add_photos(self) -> None:
+        """Photos chosen, of the inbox or from disk, to be the entry's photos."""
+        if self.entry is None:
+            return
+        paths = choose_pages(self, self._journal.journal.inbox(), self._thumbnails)
+        if paths:
+            self.photos_dropped.emit(self.entry.id, paths)
+
+    def _on_photos(self) -> bool:
+        """The entry's photos are shown: what is dropped is photos of the set-up."""
+        return self.tabs.currentIndex() == PHOTOS_TAB
 
     def _reading(self) -> bool:
         """The model reads the entry's pages now: it gives the entries it finds their

@@ -16,6 +16,15 @@ entries' `pages`. Each photo belongs to at least one entry; a photo of a page wi
 date belongs to the entry going on from the page before. A person gets each entry with
 its own photos only, so name them carefully.
 
+Not every photo is a page. A person may add photos of the set-up, a device, a sample,
+a screen or a plot to show what was measured. Put each such photo in `photos` of the
+entry it belongs to (the one whose pages it follows, or the one the person's hint
+names; a hint may also tell which photos show the set-up), never in `pages`, and never
+transcribe it. Where the pages refer to what it
+shows, you may say so in one line in italics (*фото установки: …*). Photos with no
+page at all (only the set-up) make one entry with `date` null, `pages` [] and those
+photos, its text a line or two of what they show.
+
 Look over all the photos before you transcribe, and put them in order:
 
 - If they are not in the order of the pages (page numbers, a sentence or a table

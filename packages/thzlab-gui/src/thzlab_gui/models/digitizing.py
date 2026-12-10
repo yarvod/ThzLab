@@ -5,7 +5,7 @@ The queue is a batch a person can follow and steer: how many entries are read, w
 failed, and Pause (no new entry goes to the model; those it reads now finish), Resume,
 Stop (those waiting leave the queue and stay `digitizing`: the entry offers to read them
 again). A request already sent cannot be taken back from the server, so it finishes.
-Reading an entry again for a person under review goes apart from the batch, at once.
+Reading an entry again for a person editing it goes apart from the batch, at once.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ class QueueItem:
     started: float | None = None  # time.monotonic() as the model got it
     seconds: float | None = None
     message: str = ""  # why it failed
-    drafts: tuple[str, ...] = field(default_factory=tuple)  # the drafts it made
+    entries: tuple[str, ...] = field(default_factory=tuple)  # the entries it came to
 
     @property
     def pending(self) -> bool:
@@ -56,9 +56,9 @@ class QueueItem:
 
     @property
     def shown(self) -> str:
-        """The entry a person opens for it: the first draft it came to (the entry of
-        its day it may have joined), else the entry itself."""
-        return self.drafts[0] if self.drafts else self.entry_id
+        """The entry a person opens for it: the first it came to (the entry of its day
+        it may have joined), else the entry itself."""
+        return self.entries[0] if self.entries else self.entry_id
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,7 @@ class _Propose:
 
 
 class DigitizeQueue(QObject):
-    digitized = Signal(str)  # entry id: it is a draft now (each draft made is told)
+    digitized = Signal(str)  # entry id: its text is read (each entry made is told)
     proposed = Signal(str, object)  # entry id, the Entry as the model would make it
     failed = Signal(str, str)  # entry id, why
     busy_changed = Signal(int)  # how many entries wait or are read
@@ -94,7 +94,7 @@ class DigitizeQueue(QObject):
 
     @property
     def pending(self) -> int:
-        """Entries waiting or read now, re-readings for the review among them."""
+        """Entries waiting or read now, re-readings for the editor among them."""
         return sum(item.pending for item in self.items) + len(self._proposing)
 
     def count(self, state: State) -> int:
@@ -132,7 +132,7 @@ class DigitizeQueue(QObject):
     # Asked of it
 
     def digitize(self, entry_id: str, provider: str | None = None, hint: str = ""):
-        """Read the entry's pages; it becomes a draft (or `failed`). A batch that ended
+        """Read the entry's pages into the journal (or it is `failed`). A batch that ended
         gives way to a new one."""
         if not any(item.pending for item in self.items):
             self.items = [item for item in self.items if item.pending]
@@ -222,17 +222,17 @@ class DigitizeQueue(QObject):
             self._journal.touched(item.entry_id)
             self.failed.emit(item.entry_id, outcome.message)
         else:
-            drafts: tuple[Entry, ...] = outcome.result
-            item.state, item.drafts = State.DONE, tuple(d.id for d in drafts)
+            read: tuple[Entry, ...] = outcome.result
+            item.state, item.entries = State.DONE, tuple(entry.id for entry in read)
             log.info(
                 "%s read in %.1f s: %s",
                 item.entry_id,
                 item.seconds,
-                ", ".join(item.drafts),
+                ", ".join(item.entries),
             )
-            self._journal.digitized(item.entry_id, item.drafts)
-            for draft in drafts:
-                self.digitized.emit(draft.id)
+            self._journal.digitized(item.entry_id, item.entries)
+            for entry_id in item.entries:
+                self.digitized.emit(entry_id)
         self._changed()
 
     def _proposal_done(self, outcome: Outcome) -> None:
@@ -242,9 +242,9 @@ class DigitizeQueue(QObject):
             self.failed.emit(entry_id, outcome.message)
         else:
             proposal: Proposal = outcome.result
-            made = tuple(draft.id for draft in proposal.drafts)
+            made = tuple(entry.id for entry in proposal.others)
             self._journal.touched(*made)  # new, or entries of their days they joined
-            for draft_id in made:  # dates new on pages added later
-                self.digitized.emit(draft_id)
+            for other in made:  # dates new on pages added later
+                self.digitized.emit(other)
             self.proposed.emit(entry_id, proposal.entry)
         self.busy_changed.emit(self.pending)
