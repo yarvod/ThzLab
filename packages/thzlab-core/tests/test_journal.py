@@ -665,6 +665,26 @@ def test_a_page_the_model_gave_by_mistake_is_taken_out(journal, photo, monkeypat
         journal.remove_page(first.id, "pages/p1.jpg")
 
 
+def test_a_page_taken_out_is_added_back(journal, photo):
+    """Photos of one size written in one tick of Windows' clock have one time: the
+    page taken out goes to the inbox under the name another photo had there, and is
+    still itself, not that photo (which the entry has)."""
+    photos = [photo(f"p{n}.jpg", TAKEN + timedelta(minutes=n)) for n in range(2)]
+    stamp = photos[0].stat().st_mtime_ns
+    for path in photos:
+        os.utime(path, ns=(stamp, stamp))
+    entry = journal.create_entry(journal.add_to_inbox(photos))
+    (read,) = journal.digitize(entry.id)
+
+    kept, back = journal.remove_page(read.id, "pages/p1.jpg")
+
+    assert back.path.name == "p1.jpg"  # the inbox name the second photo had
+    entry, added = journal.add_pages(read.id, [back.path])
+    assert added == ("pages/p3.jpg",)
+    assert entry.images == ("pages/p2.jpg", "pages/p3.jpg")
+    assert journal.inbox() == []
+
+
 class Session(SimulatedDigitizer):
     """Every part begins with the end of an entry of the part before (no date), then a
     date of its own on the rest of the photos."""

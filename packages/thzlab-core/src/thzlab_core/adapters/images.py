@@ -79,17 +79,22 @@ class PillowImages:
         return datetime.fromtimestamp(path.stat().st_mtime).astimezone()
 
     def sha256(self, path: Path) -> str:
-        """The photo's hash, remembered while its size and time stay the same."""
+        """The photo's hash, remembered while the same file of the same size and time
+        is there. The size and time alone are not the file: a copy keeps the time of
+        what it copies, and Windows gives files written in one tick of its clock one
+        time, so another photo put where one was may match both; its number in the
+        file system (`st_ino`, the file id on Windows) is its own."""
         stat = path.stat()
         key = str(path.resolve())
+        stamp = f"{stat.st_ino}:{stat.st_size}:{stat.st_mtime_ns}"
         with self._lock:
             hashes = self._load_hashes()
             known = hashes.get(key)
-            if known and known[0] == stat.st_size and known[1] == stat.st_mtime_ns:
-                return known[2]
+            if known and known[0] == stamp:
+                return known[1]
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         with self._lock:
-            hashes[key] = [stat.st_size, stat.st_mtime_ns, digest]
+            hashes[key] = [stamp, digest]
             self._save_hashes(hashes)
         return digest
 

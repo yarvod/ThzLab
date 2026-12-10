@@ -1,6 +1,7 @@
 import io
 import os
-from datetime import datetime
+import shutil
+from datetime import datetime, timedelta
 
 import pytest
 from PIL import Image
@@ -39,6 +40,25 @@ def test_hashes_are_remembered_until_the_file_changes(tmp_path, photo):
     # The time a later change gets: Windows keeps one time for two writes in a clock tick
     os.utime(path, ns=(stamp, stamp + 1_000_000_000))
     assert images.sha256(path) != first
+
+
+def test_another_photo_put_where_one_was_is_hashed_anew(tmp_path, photo):
+    """A copy keeps the time of what it copies, and Windows gives photos written in one
+    clock tick one time: a photo of the same size and time put where another was moved
+    from is another photo all the same."""
+    path = photo("a.jpg", TAKEN)
+    other = photo("b.jpg", TAKEN + timedelta(minutes=1))
+    assert path.stat().st_size == other.stat().st_size
+    stamp = path.stat().st_mtime_ns
+    os.utime(other, ns=(stamp, stamp))
+    images = PillowImages(tmp_path / "cache")
+    first = images.sha256(path)
+    path.rename(tmp_path / "moved.jpg")
+
+    shutil.copy2(other, path)
+
+    assert path.stat().st_mtime_ns == stamp
+    assert images.sha256(path) == images.sha256(other) != first
 
 
 def test_thumbnails_and_model_pictures_are_turned_and_shrunk(tmp_path, photo):
