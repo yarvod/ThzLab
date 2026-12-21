@@ -28,6 +28,11 @@ class ImageError(JournalError):
     """A photo that cannot be opened."""
 
 
+class PhotosNotTaken(JournalError):
+    """Photos that could not be put into an entry (another program has one open, the
+    disk is full): none of them was, and they are where they were."""
+
+
 class DigitizeError(JournalError):
     """The model did not read the pages: the server, the key, the model or its answer.
     What it was told and what it answered, when it came that far, are kept with it."""

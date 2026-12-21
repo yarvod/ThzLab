@@ -75,6 +75,58 @@ def test_inbox_skips_photos_it_has(journal, photo):
     assert first.exists()  # copied, never taken from where it was
 
 
+def test_photos_become_an_entry_without_the_inbox(journal, photo):
+    waiting = photo("w.jpg", TAKEN, color=(9, 9, 9))
+    journal.add_to_inbox([waiting])
+    later = photo("a.jpg", TAKEN + timedelta(minutes=2))
+    first = photo("b.jpg", TAKEN, color=(1, 2, 3))
+
+    entry = journal.import_entry([later, waiting, first])
+
+    assert entry.status is Status.DIGITIZING
+    assert [journal.page_path(entry.id, i).read_bytes() for i in entry.images] == [
+        first.read_bytes(),
+        later.read_bytes(),
+    ]  # in the order taken; the one waiting in the inbox stays there
+    assert [i.name for i in journal.inbox()] == ["w.jpg"]
+    assert later.exists() and first.exists()  # copied
+    assert journal.import_entry([later, waiting, first]) is None
+
+
+def test_photos_join_an_entry_all_or_none(journal, photo, hold):
+    entry = digitized_entry(journal, photo)
+    outside = photo("a.jpg", TAKEN + timedelta(minutes=1), color=(1, 1, 1))
+    items = journal.add_to_inbox(
+        [
+            photo("b.jpg", TAKEN + timedelta(minutes=2), color=(2, 2, 2)),
+            photo("c.jpg", TAKEN + timedelta(minutes=3), color=(3, 3, 3)),
+        ]
+    )
+    hold(items[1].path)
+
+    with pytest.raises(JournalError, match="c.jpg"):
+        journal.add_pages(entry.id, [outside, *(i.path for i in items)])
+
+    assert journal.entry(entry.id) == entry
+    pages = journal.entry_dir(entry.id) / "pages"
+    assert [p.name for p in pages.iterdir()] == ["p1.jpg"]
+    assert [i.name for i in journal.inbox()] == ["b.jpg", "c.jpg"]
+    assert outside.exists()
+
+
+def test_an_entry_of_a_photo_in_use_is_not_made(journal, photo, hold):
+    items = journal.add_to_inbox(
+        [photo("a.jpg", TAKEN), photo("b.jpg", TAKEN, color=(1, 2, 3))]
+    )
+    hold(items[1].path)
+
+    with pytest.raises(JournalError, match="b.jpg"):
+        journal.create_entry(items)
+
+    assert [i.name for i in journal.inbox()] == ["a.jpg", "b.jpg"]
+    assert list((journal.root / "entries").iterdir()) == []
+
+
 def test_photos_of_an_entry_are_not_imported_again(journal, photo):
     entry = digitized_entry(journal, photo)
     assert journal.inbox() == []

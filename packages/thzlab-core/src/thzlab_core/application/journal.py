@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import secrets
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -210,15 +210,10 @@ class Journal:
         """Copy photos (and the photos of folders) in; ones the journal has are skipped.
         The photos added."""
         with self._lock:
-            known = self._known_photos()
-            added = []
-            for path in self._inbox.photos(paths):
-                digest = self._images.sha256(path)
-                if digest in known:
-                    continue
-                known.add(digest)
-                added.append(self._images.describe(self._inbox.add(path)))
-            return added
+            return [
+                self._images.describe(self._inbox.add(path))
+                for path in self._new_photos(paths)
+            ]
 
     def discard(self, items: Iterable[InboxItem]) -> None:
         """Photos of the inbox into the journal's `.trash/`."""
@@ -231,22 +226,28 @@ class Journal:
     def create_entry(self, items: Sequence[InboxItem], title: str = "") -> Entry:
         """A new entry of photos of the inbox, in this order; they move into it. It waits
         for `digitize`, which makes as many entries of them as the model finds, each
-        with its own photos."""
+        with its own photos. Raises PhotosNotTaken when they cannot move: they are in
+        the inbox still."""
         if not items:
             raise JournalError("an entry needs at least one photo")
         with self._lock:
-            now = self._clock.now()
-            entry_id = self._new_id()
-            images = self._entries.add_pages(entry_id, [item.path for item in items])
-            entry = Entry(
-                id=entry_id,
-                title=title,
-                created=now,
-                updated=now,
-                status=Status.DIGITIZING,
-                images=images,
+            return self._create([item.path for item in items], title)
+
+    def import_entry(self, paths: Iterable[Path], title: str = "") -> Entry | None:
+        """A new entry of photos from outside the journal (and the photos of folders),
+        in the order taken, waiting for `digitize`; ones the journal has are skipped,
+        and None is given when it has them all. They are copied straight into the
+        entry, never through the inbox: a window that has the journal open reads every
+        photo that comes there, and Windows does not let a file being read move on.
+        Raises PhotosNotTaken."""
+        with self._lock:
+            new = in_order(
+                self._images.describe(path) for path in self._new_photos(paths)
             )
-            return self._store(entry, keep_history=False)
+            if not new:
+                return None
+            photos = [item.path for item in new]
+            return self._create(photos, title, copied=photos)
 
     def add_pages(
         self, entry_id: str, paths: Iterable[Path]
@@ -260,7 +261,6 @@ class Journal:
             entry_id,
             paths,
             self._entries.add_pages,
-            self._entries.copy_pages,
             lambda entry, added: replace(entry, images=(*entry.images, *added)),
         )
 
@@ -275,7 +275,6 @@ class Journal:
             entry_id,
             paths,
             self._entries.add_photos,
-            self._entries.copy_photos,
             lambda entry, added: replace(entry, photos=(*entry.photos, *added)),
         )
 
@@ -283,8 +282,7 @@ class Journal:
         self,
         entry_id: str,
         paths: Iterable[Path],
-        move: Callable[[str, Sequence[Path]], tuple[str, ...]],
-        copy: Callable[[str, Sequence[Path]], tuple[str, ...]],
+        put: Callable[[str, Sequence[Path], Collection[Path]], tuple[str, ...]],
         with_added: Callable[[Entry, tuple[str, ...]], Entry],
     ) -> tuple[Entry, tuple[str, ...]]:
         photos = self._inbox.photos(paths)
@@ -294,18 +292,19 @@ class Journal:
             entry = self._entries.read(entry_id)
             known = self._hashes(entry)
             waiting = {item.sha256: item.path for item in self.inbox()}
-            added: list[str] = []
+            new: list[Path] = []
+            outside: list[Path] = []
             for item in in_order(self._images.describe(path) for path in photos):
                 if item.sha256 in known:
                     continue
                 known.add(item.sha256)
-                if item.sha256 in waiting:
-                    added += move(entry_id, [waiting[item.sha256]])
-                else:
-                    added += copy(entry_id, [item.path])
-            if not added:
+                if item.sha256 not in waiting:
+                    outside.append(item.path)
+                new.append(waiting.get(item.sha256, item.path))
+            if not new:
                 return entry, ()
-            return self.save(with_added(entry, tuple(added))), tuple(added)
+            added = put(entry_id, new, outside)
+            return self.save(with_added(entry, added)), added
 
     def remove_page(self, entry_id: str, image: str) -> tuple[Entry, InboxItem | None]:
         """A page out of the entry: a photo the model gave it that is another entry's,
@@ -754,6 +753,37 @@ class Journal:
         stamp = self._entries.write(entry, keep_history)
         self._index.put(entry, stamp)
         return entry
+
+    def _create(
+        self, photos: Sequence[Path], title: str, copied: Collection[Path] = ()
+    ) -> Entry:
+        """A new entry of these photos, waiting for the model."""
+        now = self._clock.now()
+        entry, stamp = self._entries.create(
+            Entry(
+                id=self._new_id(),
+                title=title,
+                created=now,
+                updated=now,
+                status=Status.DIGITIZING,
+            ),
+            photos,
+            copied,
+        )
+        self._index.put(entry, stamp)
+        return entry
+
+    def _new_photos(self, paths: Iterable[Path]) -> list[Path]:
+        """The photos among `paths` (and in the folders among them) the journal has
+        not, each once."""
+        known = self._known_photos()
+        new = []
+        for path in self._inbox.photos(paths):
+            digest = self._images.sha256(path)
+            if digest not in known:
+                known.add(digest)
+                new.append(path)
+        return new
 
     def _new_id(self) -> str:
         now = self._clock.now()

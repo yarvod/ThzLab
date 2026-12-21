@@ -33,7 +33,7 @@ def test_from_photos_to_found_tables(tmp_path, capsys, photos):
         "--digitize",
     )
     assert code == 0
-    assert "2 photo(s) in the inbox" in out
+    assert "2 photo(s) to read" in out
     assert "ready" in out and "IV-кривые смесителя №4" in out and "doubts:1" in out
 
     code, out, _ = run(capsys, "--journal", journal, "list", "#iv")

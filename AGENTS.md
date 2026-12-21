@@ -82,7 +82,7 @@ lint-imports` checks it (contracts in the root `pyproject.toml`).
   `parent.py` (`Parent`: events on stdout, stop when stdin closes; `Alone`: a terminal,
   stopped by a signal), `access.py` (an outer middleware: only its people's updates reach
   a handler, others get no answer), `batches.py` (a chat's photos gathered until
-  «Распознать»: Telegram never says an album ended), `reading.py` (photos → inbox → one
+  «Распознать»: Telegram never says an album ended), `reading.py` (photos → one
   entry → `digitize`; what the chat and the window are told of it), `chat.py` (the router:
   private chats, photos and photo files, the buttons).
 - `packages/thzlab-gui` (`thzlab_gui`): the window on PySide6 (+ QtWebEngine for the entry's

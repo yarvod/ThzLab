@@ -1,3 +1,4 @@
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -63,3 +64,29 @@ def journal(tmp_path):
     journal = init_journal(tmp_path / "journal", "SIS lab", simulate=True)
     yield journal
     journal.close()
+
+
+@pytest.fixture
+def hold(monkeypatch):
+    """Keep a file open as another program does (the window reading a photo): Windows
+    lets nobody move or delete it meanwhile; elsewhere that refusal is put in."""
+    opened = []
+
+    def windows(path: Path) -> None:
+        opened.append(path.open("rb"))
+
+    def elsewhere(path: Path) -> None:
+        def refusing(real):
+            def call(source, *args, **kwargs):
+                if Path(source) == path:
+                    raise PermissionError(13, "used by another process", str(path))
+                return real(source, *args, **kwargs)
+
+            return call
+
+        monkeypatch.setattr(os, "rename", refusing(os.rename))
+        monkeypatch.setattr(os, "unlink", refusing(os.unlink))
+
+    yield windows if os.name == "nt" else elsewhere
+    for file in opened:
+        file.close()

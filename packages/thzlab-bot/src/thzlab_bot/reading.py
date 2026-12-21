@@ -1,9 +1,9 @@
 """Photos sent together become entries of the journal, and what the chat is told of it.
 
-The photos go into the journal's inbox (those it has already are skipped), become one
-entry, and the model reads it as the window reads one: it makes as many entries as it
-finds dates on the pages, each with its own photos, or adds them to the journal's entry
-of their day.
+The photos (those the journal has already are skipped) become one entry, never passing
+through the inbox the window watches, and the model reads it as the window reads one: it
+makes as many entries as it finds dates on the pages, each with its own photos, or adds
+them to the journal's entry of their day.
 """
 
 from __future__ import annotations
@@ -14,10 +14,9 @@ from pathlib import Path
 from typing import Protocol
 
 from thzlab_core.application.bot import Read
-from thzlab_core.application.errors import DigitizeError
+from thzlab_core.application.errors import DigitizeError, PhotosNotTaken
 from thzlab_core.application.journal import Journal
 from thzlab_core.domain.entry import Entry
-from thzlab_core.domain.grouping import in_order
 
 
 class Outcome(Protocol):
@@ -72,8 +71,24 @@ class Failed:
 
 
 @dataclass(frozen=True)
+class NotTaken:
+    """The photos could not be put into the journal: it has none of them."""
+
+    reason: str
+
+    def reply(self) -> str:
+        return (
+            f"Фото не попали в журнал: {self.reason}\n"
+            "Записи нет: пришлите их ещё раз."
+        )
+
+    def event(self, sender: str) -> Read:
+        return Read(sender, error=self.reason)
+
+
+@dataclass(frozen=True)
 class Refused:
-    """The journal would not take them (a photo that does not open, say)."""
+    """The journal refused for a reason of its own (no model is set up, say)."""
 
     reason: str
 
@@ -95,10 +110,12 @@ class Reader:
         return self._journal.info.name
 
     def read(self, photos: Sequence[Path], hint: str) -> Outcome:
-        added = self._journal.add_to_inbox(photos)
-        if not added:
+        try:
+            entry = self._journal.import_entry(photos)
+        except PhotosNotTaken as error:
+            return NotTaken(str(error))
+        if entry is None:
             return Known()
-        entry = self._journal.create_entry(in_order(added))
         try:
             return Entries(self._journal.digitize(entry.id, hint=hint))
         except DigitizeError as error:

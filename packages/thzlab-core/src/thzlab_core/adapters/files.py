@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import json
 import shutil
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -18,7 +19,11 @@ import yaml
 
 from thzlab_core.adapters.atomic import write_atomic
 from thzlab_core.adapters.images import is_image
-from thzlab_core.application.errors import BrokenEntry, EntryNotFound
+from thzlab_core.application.errors import (
+    BrokenEntry,
+    EntryNotFound,
+    PhotosNotTaken,
+)
 from thzlab_core.domain.digitized import Attempt
 from thzlab_core.domain.entry import Entry, Status, Version
 
@@ -92,40 +97,77 @@ class FileStore:
         write_atomic(file.with_name(DATA_FILE), data.encode("utf-8"))
         return _stamp(file)
 
+    def create(
+        self, entry: Entry, files: Sequence[Path], copied: Collection[Path] = ()
+    ) -> tuple[Entry, str]:
+        entry = replace(entry, images=self.add_pages(entry.id, files, copied))
+        try:
+            return entry, self.write(entry, keep_history=False)
+        except OSError as error:
+            folder = self.entry_dir(entry.id)
+            for source, image in zip(files, entry.images):
+                _put_back(folder / image, source)
+            shutil.rmtree(folder)
+            raise PhotosNotTaken(
+                f"cannot write the entry of the photos: {error.strerror or error}"
+            ) from error
+
     def entry_dir(self, entry_id: str) -> Path:
         return self._entries / entry_id
 
     def entry_file(self, entry_id: str) -> Path:
         return self._entries / entry_id / ENTRY_FILE
 
-    def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
-        return self._put(entry_id, files, shutil.move, PAGES, "p")
+    def add_pages(
+        self, entry_id: str, files: Sequence[Path], copied: Collection[Path] = ()
+    ) -> tuple[str, ...]:
+        return self._put(entry_id, files, copied, PAGES, "p")
 
     def copy_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
-        return self._put(entry_id, files, shutil.copy2, PAGES, "p")
+        return self._put(entry_id, files, files, PAGES, "p")
 
-    def add_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
-        return self._put(entry_id, files, shutil.move, PHOTOS, "f")
+    def add_photos(
+        self, entry_id: str, files: Sequence[Path], copied: Collection[Path] = ()
+    ) -> tuple[str, ...]:
+        return self._put(entry_id, files, copied, PHOTOS, "f")
 
     def copy_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
-        return self._put(entry_id, files, shutil.copy2, PHOTOS, "f")
+        return self._put(entry_id, files, files, PHOTOS, "f")
 
     def _put(
-        self, entry_id: str, files: Sequence[Path], put, kind: str, letter: str
+        self,
+        entry_id: str,
+        files: Sequence[Path],
+        copied: Collection[Path],
+        kind: str,
+        letter: str,
     ) -> tuple[str, ...]:
         """Pictures into the entry's `pages/` (p1, p2…) or `photos/` (f1, f2…), after
-        those it has there."""
+        those it has there. When one cannot be put, those put before it go back and the
+        folders made for them go: pages of no `entry.md` are seen nowhere, yet the
+        journal would take them for photos it has."""
         folder = self.entry_dir(entry_id) / kind
+        made = [f for f in (folder, folder.parent) if not f.exists()]
         folder.mkdir(parents=True, exist_ok=True)
         taken = [int(p.stem[1:]) for p in folder.iterdir() if p.stem[1:].isdigit()]
-        number = max(taken, default=0)
-        names = []
-        for source in files:
-            number += 1
-            target = folder / f"{letter}{number}{source.suffix.lower()}"
-            put(source, target)
-            names.append(f"{kind}/{target.name}")
-        return tuple(names)
+        first = max(taken, default=0) + 1
+        targets = [
+            folder / f"{letter}{number}{source.suffix.lower()}"
+            for number, source in enumerate(files, first)
+        ]
+        for source, target in zip(files, targets):
+            put = shutil.copy2 if source in copied else shutil.move
+            try:
+                put(source, target)
+            except OSError as error:
+                for put_from, put_to in zip(files, targets):
+                    _put_back(put_to, put_from)
+                for empty in made:
+                    empty.rmdir()
+                raise PhotosNotTaken(
+                    f"cannot put {source.name} into an entry: {error.strerror or error}"
+                ) from error
+        return tuple(f"{kind}/{target.name}" for target in targets)
 
     def remove_pictures(self, entry_id: str, images: Sequence[str]) -> None:
         folder = self.entry_dir(entry_id)
@@ -226,6 +268,16 @@ class InboxFolder:
         target = unique(self._root / TRASH / INBOX / path.name)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(path, target)
+
+
+def _put_back(target: Path, source: Path) -> None:
+    """Undo putting `source` at `target`: copied, moved, or neither. A move Windows
+    refused (the file is open elsewhere) leaves a copy: `shutil.move` copies the file
+    first and then cannot delete it."""
+    if source.exists():
+        target.unlink(missing_ok=True)
+    elif target.exists():
+        shutil.move(target, source)
 
 
 def _stamp(file: Path) -> str:

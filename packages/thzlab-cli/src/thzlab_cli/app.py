@@ -271,11 +271,15 @@ def _init(args: argparse.Namespace) -> int:
 
 def _add(args: argparse.Namespace) -> int:
     journal = _journal(args)
-    added = journal.add_to_inbox(args.photos)
-    print(f"{len(added)} photo(s) in the inbox")
-    if not args.digitize or not added:
+    if not args.digitize:
+        added = journal.add_to_inbox(args.photos)
+        print(f"{len(added)} photo(s) in the inbox")
         return 0
-    entry = journal.create_entry(added)
+    entry = journal.import_entry(args.photos)
+    if entry is None:
+        print("the journal has these photos already")
+        return 0
+    print(f"{len(entry.images)} photo(s) to read")
     try:
         read = journal.digitize(entry.id, args.provider, args.hint)
     except DigitizeError as error:

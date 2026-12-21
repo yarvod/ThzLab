@@ -3,7 +3,7 @@ and adapters give it."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -48,23 +48,35 @@ class EntryStore(Protocol):
         """Write `entry.md` (the previous one into `.history/` when asked) and `data.json`;
         the new stamp."""
 
+    def create(
+        self, entry: Entry, files: Sequence[Path], copied: Collection[Path] = ()
+    ) -> tuple[Entry, str]:
+        """Write a new entry, these photos its pages (as `add_pages` puts them): the
+        entry with them, and its stamp. All of it or nothing: raises PhotosNotTaken."""
+
     def entry_dir(self, entry_id: str) -> Path:
         ...
 
     def entry_file(self, entry_id: str) -> Path:
         ...
 
-    def add_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
-        """Move photos into the entry's `pages/`; their names relative to its folder."""
+    def add_pages(
+        self, entry_id: str, files: Sequence[Path], copied: Collection[Path] = ()
+    ) -> tuple[str, ...]:
+        """Move photos into the entry's `pages/`, those among `copied` staying where
+        they are; their names relative to its folder. Here and in the three below all
+        of them go or none: raises PhotosNotTaken."""
 
     def copy_pages(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
         """Copy photos (another entry's pages, a photo on disk) into the entry's
         `pages/`; they stay where they are. Their names relative to its folder."""
 
-    def add_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
+    def add_photos(
+        self, entry_id: str, files: Sequence[Path], copied: Collection[Path] = ()
+    ) -> tuple[str, ...]:
         """Move photos that are no pages (the set-up, a device) into the entry's
-        `photos/`: of the inbox, or its own pages the model found to be none. Their
-        names relative to its folder."""
+        `photos/`: of the inbox, or its own pages the model found to be none; those
+        among `copied` stay where they are. Their names relative to its folder."""
 
     def copy_photos(self, entry_id: str, files: Sequence[Path]) -> tuple[str, ...]:
         """Copy such photos (another entry's, a photo on disk) into the entry's

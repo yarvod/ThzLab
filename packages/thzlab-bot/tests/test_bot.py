@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from aiogram import Bot
@@ -119,6 +120,61 @@ def test_photos_gather_and_become_entries_when_asked(journal, tmp_path):
     assert not (tmp_path / "downloads").exists() or not any(
         (tmp_path / "downloads").iterdir()
     )
+
+
+def test_photos_are_read_while_the_window_looks_at_the_inbox(
+    journal, tmp_path, monkeypatch
+):
+    """The window opens a photo as soon as it is in the inbox, and Windows lets nobody
+    move or delete a file that is open."""
+
+    def refusing(real):
+        def call(source, *args, **kwargs):
+            if Path(source).parent == journal.root / "inbox":
+                raise PermissionError(13, "used by another process", str(source))
+            return real(source, *args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(os, "rename", refusing(os.rename))
+    monkeypatch.setattr(os, "unlink", refusing(os.unlink))
+
+    async def scenario():
+        talk = Chat(journal, tmp_path / "downloads")
+        await talk.feed(talk.telegram.photo(ALICE, 0))
+        await talk.feed(talk.telegram.photo(ALICE, 1))
+        await talk.press(chat.READ)
+        return talk
+
+    talk = run(scenario())
+
+    assert talk.telegram.texts()[-1].startswith("В журнале записей: ")
+    assert journal.search("status:ready") and journal.inbox() == []
+
+
+def test_photos_the_journal_could_not_take_are_told_of_and_may_be_sent_again(
+    journal, tmp_path, monkeypatch
+):
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    async def scenario():
+        talk = Chat(journal, tmp_path / "downloads")
+        with monkeypatch.context() as disk:
+            disk.setattr("thzlab_core.adapters.files.write_atomic", full)
+            await talk.feed(talk.telegram.photo(ALICE, 0))
+            await talk.press(chat.READ)
+        told = talk.telegram.texts()[-1]
+        assert "No space left" in told and "пришлите" in told
+        assert talk.told.events[-1].error
+        assert list((journal.root / "entries").iterdir()) == []
+        await talk.feed(talk.telegram.photo(ALICE, 0))
+        await talk.press(chat.READ)
+        return talk
+
+    talk = run(scenario())
+
+    assert talk.telegram.texts()[-1].startswith("В журнале записей: 1.")
 
 
 def test_photos_thrown_away_never_reach_the_journal(journal, tmp_path):

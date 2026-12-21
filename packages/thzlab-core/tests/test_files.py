@@ -4,7 +4,11 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from thzlab_core.adapters.files import FIELDS, FileStore, parse_entry, render_entry
-from thzlab_core.application.errors import BrokenEntry, EntryNotFound
+from thzlab_core.application.errors import (
+    BrokenEntry,
+    EntryNotFound,
+    PhotosNotTaken,
+)
 from thzlab_core.domain.entry import Entry, Status
 
 MSK = timezone(timedelta(hours=3))
@@ -120,6 +124,47 @@ def test_pages_numbered_on_and_trash(tmp_path):
     assert (tmp_path / ".trash" / "entries" / "e" / "pages" / "p1.jpg").exists()
     with pytest.raises(EntryNotFound):
         store.read("e")
+
+
+def test_photos_go_into_an_entry_all_or_none(tmp_path, hold):
+    store = FileStore(tmp_path)
+    photos = [tmp_path / name for name in ("a.jpg", "b.jpg", "c.jpg")]
+    for photo in photos:
+        photo.write_bytes(photo.name.encode())
+    hold(photos[1])
+
+    with pytest.raises(PhotosNotTaken, match="b.jpg"):
+        store.add_pages("new", photos)
+    assert [p.read_bytes() for p in photos] == [b"a.jpg", b"b.jpg", b"c.jpg"]
+    assert not store.exists("new")
+
+    store.add_pages("e", photos[2:])
+    with pytest.raises(PhotosNotTaken):
+        store.add_photos("e", photos[:2])
+    assert photos[0].exists() and photos[1].exists()
+    assert [p.name for p in store.picture_files()] == ["p1.jpg"]
+    assert not (store.entry_dir("e") / "photos").exists()
+
+
+@pytest.mark.parametrize("copied", [True, False])
+def test_an_entry_not_written_leaves_its_photos_where_they_were(
+    tmp_path, monkeypatch, copied
+):
+    store = FileStore(tmp_path)
+    photo = tmp_path / "a.jpg"
+    photo.write_bytes(b"x")
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("thzlab_core.adapters.files.write_atomic", full)
+    with pytest.raises(PhotosNotTaken, match="No space left"):
+        store.create(
+            Entry(id="e", created=NOW, updated=NOW), [photo], [photo] if copied else []
+        )
+
+    assert photo.read_bytes() == b"x"
+    assert not store.exists("e")
 
 
 def test_rotations_are_of_the_entrys_own_pages_only():
